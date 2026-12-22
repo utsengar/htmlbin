@@ -117,8 +117,7 @@ ${STYLE_INLINE}
 ${pageHead({ verb: "GET", path: PATH })}
 <main>
   ${memo}
-  <hr class="rule" />
-  <section class="body">
+  <section class="body doc">
     <h1>Preview HTML online</h1>
     <p class="lede">
       Paste HTML below and see it rendered instantly. Nothing

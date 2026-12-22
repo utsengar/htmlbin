@@ -102,8 +102,7 @@ ${STYLE_INLINE}
 ${pageHead({ verb: "GET", path: PATH })}
 <main>
   ${memo}
-  <hr class="rule" />
-  <section class="body">
+  <section class="body doc">
     <h1>How to share an HTML file</h1>
     <p class="lede">
       An HTML file only comes alive in a browser. A link is

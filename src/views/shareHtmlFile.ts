@@ -102,8 +102,7 @@ ${STYLE_INLINE}
 ${pageHead({ verb: "GET", path: PATH })}
 <main>
   ${memo}
-  <hr class="rule" />
-  <section class="body">
+  <section class="body doc">
     <h1>Share an HTML file as a link</h1>
     <p class="lede">
       Turn an HTML file into a URL anyone can open. No attachments, no

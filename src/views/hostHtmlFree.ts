@@ -102,8 +102,7 @@ ${STYLE_INLINE}
 ${pageHead({ verb: "GET", path: PATH })}
 <main>
   ${memo}
-  <hr class="rule" />
-  <section class="body">
+  <section class="body doc">
     <h1>Host an HTML file online for free</h1>
     <p class="lede">
       Hand htmlbin an HTML file and get a public URL back. No build step,
