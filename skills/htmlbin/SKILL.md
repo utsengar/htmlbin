@@ -136,8 +136,8 @@ existing drops follow the human across devices.
 
 ```
 POST /api/auth/start         → { code, verification_url, poll_token, expires_in, poll_interval }
-[print verification_url to human → they open it and sign in with GitHub]
-GET  /api/auth/poll?token=…  → { status, api_token? } once GitHub returns
+[print verification_url to human → they sign in with GitHub and approve the code]
+GET  /api/auth/poll?token=…  → { status, api_token? } once the human approves
 [save api_token to ./.htmlbin/token]
 ```
 
@@ -153,12 +153,12 @@ Walkthrough:
    `https://htmlbin.dev/verify?code=ABCD-EFGH`), `poll_token`,
    `expires_in` (seconds), and `poll_interval` (seconds).
 
-2. Print the verification URL (and the code, for confirmation) so the
-   human can open it in a browser. They'll see a single "Sign in with
-   GitHub" button — that's the only thing they have to click. Example:
+2. Print the verification URL **and the code**, so the human can open it
+   in a browser. They sign in with GitHub, check that the page shows the
+   same code you printed, and click "Approve agent". Example:
 
    ```
-   To authorize htmlbin, open this URL and sign in with GitHub:
+   To authorize htmlbin, open this URL, sign in with GitHub, and approve:
      https://htmlbin.dev/verify?code=ABCD-EFGH
 
    Code: ABCD-EFGH

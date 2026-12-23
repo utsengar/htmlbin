@@ -32,7 +32,8 @@ agent ─ POST /api/auth/start ──┐               sign in with GitHub
                           (verification code)          │
                                │                       │
                           human ─ open /verify ───────┘
-                               │  (single human moment)
+                               │  (single human moment: sign in,
+                               │   check the code, approve)
                           ┌────┴────────────────────┐
                           │ upsert by github_user_id│  ◀── D1
                           │ mint token              │
