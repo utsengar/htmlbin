@@ -150,10 +150,11 @@ Modeled on OAuth device-code (think `gh auth login`):
 1. `POST /api/auth/start` → `{code, verification_url, poll_token}`
 2. Agent prints code + URL to human
 3. Human opens URL, signs in with **GitHub** — we ask for `read:user`
-   only (public username + numeric id). The Worker upserts a user row
-   by `github_user_id` (UNIQUE) and mints a token in the same callback.
-4. `GET /api/auth/poll?token=…` → `{api_token}` revealed exactly once
-5. `Authorization: Bearer hb_…` thereafter
+   only (public username + numeric id).
+4. Human checks the code and clicks **Approve agent**. Only then does the
+   Worker upsert a user row by `github_user_id` (UNIQUE) and mint a token.
+5. `GET /api/auth/poll?token=…` → `{api_token}` revealed exactly once
+6. `Authorization: Bearer hb_…` thereafter
 
 **Why GitHub, not Turnstile:** Turnstile only proved a human was on the
 page. It did nothing about the same human re-running the flow forever
@@ -163,15 +164,24 @@ stick. Creating a second GitHub account has real friction (rate limits,
 email verification, account age) which is the point.
 
 **Cross-machine:** sign in with the same GitHub account on the new
-device. The callback finds the existing user by `github_user_id` and
+device. Approving finds the existing user by `github_user_id` and
 mints a new token attached to the same `user_id`. The old "paste an
 existing hb_… token" UX was deleted in the same change.
 
-**Routes:** `/auth/github/start` and `/auth/github/callback` live in
+**Routes:** `/auth/github/start`, `/auth/github/callback` and
+`/auth/github/approve` live in
 `src/github-oauth.ts`. State binding to the verification row uses the
 verify code as the OAuth `state` param — it's already a short-lived,
 single-use secret. The callback re-checks `verifications.status` after
 GitHub returns, in case the row expired during the round-trip.
+
+**Never mint a token in the callback.** Signing in proves who the human
+is, not that they started this request, and GitHub usually skips its own
+consent screen for returning users. The callback only renders the approve
+screen. Its form carries the GitHub identity signed with `TOKEN_PEPPER`,
+and `approveVerification()` in `src/db.ts` mints and marks the row in one
+transaction. "Decline" sets the row to `expired`, a status agents already
+handle.
 
 **Bindings:** `GITHUB_CLIENT_ID` is a public `[vars]` entry in
 `wrangler.toml`. `GITHUB_CLIENT_SECRET` is a Worker secret
@@ -873,7 +883,7 @@ URLs work without any DSN.
 src/
   index.ts          ─ Hono routes (/, /verify, /p/:slug, +discoverability)
   auth.ts           ─ device-code flow + Bearer middleware
-  github-oauth.ts   ─ /auth/github/start + /auth/github/callback
+  github-oauth.ts   ─ /auth/github/start, /callback, /approve
   drops.ts          ─ /api/drops CRUD with versioning + context
   onboard.ts        ─ /api/onboard JSON descriptor + markdown walkthrough
   skill.ts          ─ /.well-known/agent-skills/* (Agent Skills RFC v0.2.0)
@@ -891,7 +901,7 @@ src/
     og-image.ts     ─ inline SVG OG card (1200×630) — fallback / per-tab source
     og-png.ts       ─ satori + resvg-wasm PNG renderer (landing + per-drop)
     landing.ts      ─ /
-    verify.ts       ─ /verify — single "Sign in with GitHub" button
+    verify.ts       ─ /verify — GitHub sign-in, then approve or decline
     viewer.ts       ─ /p/:slug viewer + passcode gate (soft share gate, not encryption)
 
 skills/

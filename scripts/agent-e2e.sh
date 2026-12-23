@@ -32,6 +32,21 @@ assert_json() {
   if [ "$got" = "$want" ]; then ok "$msg"; else fail "$msg" "got=$got want=$want"; fi
 }
 
+# Pull a hidden field out of the approve form.
+form_field() { sed -n "s/.*name=\"$2\" value=\"\([^\"]*\)\".*/\1/p" "$1" | head -1; }
+
+# Submit the approve form the way a browser would. $1 = saved approve page,
+# $2 = approve|decline, $3 = output file, $4 = optional login override.
+submit_approval() {
+  curl -s -o "$3" -w "%{http_code}" -X POST "$BASE/auth/github/approve" \
+    --data-urlencode "code=$(form_field "$1" code)" \
+    --data-urlencode "github_user_id=$(form_field "$1" github_user_id)" \
+    --data-urlencode "github_login=${4:-$(form_field "$1" github_login)}" \
+    --data-urlencode "expires_at=$(form_field "$1" expires_at)" \
+    --data-urlencode "signature=$(form_field "$1" signature)" \
+    --data-urlencode "decision=$2"
+}
+
 # ---------------------------------------------------------------------------
 section "1. discoverability — what an agent sees first"
 # ---------------------------------------------------------------------------
@@ -237,9 +252,26 @@ assert_contains "$NF" '"not_found"' "poll with bad token returns not_found"
 # src/github-oauth.ts). Each run picks a unique mock login so successive
 # test runs against the same local D1 don't collide on github_user_id.
 GH_LOGIN_1="e2e-$RANDOM-$RANDOM"
-VRESP=$(curl -sL -o "$TMP/verify.html" -w "%{http_code}" \
+VRESP=$(curl -sL -o "$TMP/approve.html" -w "%{http_code}" \
   "$BASE/auth/github/start?code=$VCODE&mock_login=$GH_LOGIN_1")
 assert_eq "$VRESP" "200" "GET /auth/github/start returns 200 after callback"
+grep -q "Approve agent" "$TMP/approve.html" \
+  && ok "sign-in lands on the approve screen" || fail "approve screen" "no approve button"
+grep -q "$VCODE" "$TMP/approve.html" \
+  && ok "approve screen shows the code" || fail "approve code" "missing $VCODE"
+
+# Signing in alone must not hand over a token
+UNAPPROVED=$(curl -s "$BASE/api/auth/poll?token=$POLL")
+assert_eq "$(echo "$UNAPPROVED" | jq -r .status)" "pending" "poll after sign-in, before approval → pending"
+assert_eq "$(echo "$UNAPPROVED" | jq -r '.api_token // "none"')" "none" "no token before approval"
+
+FORGED=$(submit_approval "$TMP/approve.html" approve "$TMP/forged.html" "someone-else")
+assert_eq "$FORGED" "400" "approval with a changed identity → 400"
+
+ARESP=$(submit_approval "$TMP/approve.html" approve "$TMP/verify.html")
+assert_eq "$ARESP" "200" "POST /auth/github/approve returns 200"
+AGAIN=$(submit_approval "$TMP/approve.html" approve "$TMP/again.html")
+assert_eq "$AGAIN" "409" "approving the same code twice → 409"
 grep -q -i "done\|verified\|complete" "$TMP/verify.html" \
   && ok "verify page shows success" || fail "verify success" "no confirmation text"
 grep -q "$GH_LOGIN_1" "$TMP/verify.html" \
@@ -254,6 +286,17 @@ info "token=${TOKEN:0:14}…"
 
 SECOND=$(curl -s "$BASE/api/auth/poll?token=$POLL")
 assert_contains "$SECOND" '"claimed"' "second poll returns claimed (one-time read enforced)"
+
+# Declining ends the flow without a token
+curl -s -X POST "$BASE/api/auth/start" -o "$TMP/start-no.json"
+CNO=$(jq -r .code < "$TMP/start-no.json")
+curl -sL -o "$TMP/approve-no.html" "$BASE/auth/github/start?code=$CNO&mock_login=$GH_LOGIN_1"
+DRESP=$(submit_approval "$TMP/approve-no.html" decline "$TMP/declined.html")
+assert_eq "$DRESP" "200" "declining returns 200"
+DPOLL=$(curl -s "$BASE/api/auth/poll?token=$(jq -r .poll_token < "$TMP/start-no.json")")
+assert_eq "$(echo "$DPOLL" | jq -r .status)" "expired" "poll after decline → expired"
+LATE=$(submit_approval "$TMP/approve-no.html" approve "$TMP/late.html")
+assert_eq "$LATE" "409" "approving after a decline → 409"
 
 B401=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/drops" -H "Authorization: Bearer hb_nope")
 assert_eq "$B401" "401" "bad token → 401"
@@ -472,7 +515,8 @@ curl -s -X POST "$BASE/api/auth/start" -H "Content-Type: application/json" \
 C2=$(jq -r .code < "$TMP/start2.json")
 P2=$(jq -r .poll_token < "$TMP/start2.json")
 GH_LOGIN_2="e2e2-$RANDOM-$RANDOM"
-curl -sL -o /dev/null "$BASE/auth/github/start?code=$C2&mock_login=$GH_LOGIN_2"
+curl -sL -o "$TMP/approve2.html" "$BASE/auth/github/start?code=$C2&mock_login=$GH_LOGIN_2"
+submit_approval "$TMP/approve2.html" approve /dev/null > /dev/null
 curl -s "$BASE/api/auth/poll?token=$P2" -o "$TMP/verified2.json"
 TOKEN2=$(jq -r .api_token < "$TMP/verified2.json")
 [[ "$TOKEN2" == hb_* ]] && ok "second agent gets its own token" || fail "second token" "$TOKEN2"

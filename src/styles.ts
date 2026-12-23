@@ -811,7 +811,8 @@ button.primary {
   transition: background 0.12s, border-color 0.12s;
 }
 button.primary:hover { background: var(--red); border-color: var(--red); }
-.fineprint {
+/* Scoped to outrank ".body p", which otherwise sets the size and color. */
+.body .fineprint {
   font-family: var(--mono); font-size: 12px;
   color: var(--ink-soft); line-height: 1.7; margin: 0;
 }

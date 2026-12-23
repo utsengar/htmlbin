@@ -62,18 +62,43 @@ export async function createUser(
     .run();
 }
 
-export async function insertToken(
+// Mint a token for a pending verification. Both statements run in one
+// transaction and share the same guard, so an expired, declined or
+// already-used code mints nothing. Returns false in that case.
+export async function approveVerification(
   db: D1Database,
-  tokenHash: string,
-  userId: string,
-  label: string | null
+  args: { code: string; userId: string; apiToken: string; tokenHash: string }
+): Promise<boolean> {
+  const now = Date.now();
+  const results = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO tokens (token_hash, user_id, label, created_at)
+         SELECT ?, ?, label, ? FROM verifications
+          WHERE code = ? AND status = 'pending' AND expires_at >= ?`
+      )
+      .bind(args.tokenHash, args.userId, now, args.code, now),
+    db
+      .prepare(
+        `UPDATE verifications SET status = 'verified', user_id = ?, api_token = ?
+          WHERE code = ? AND status = 'pending' AND expires_at >= ?`
+      )
+      .bind(args.userId, args.apiToken, args.code, now),
+  ]);
+  return results[1]?.meta.changes === 1;
+}
+
+// The human said no. Reuses 'expired' so agents already polling stop
+// without having to learn a new status.
+export async function declineVerification(
+  db: D1Database,
+  code: string
 ): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO tokens (token_hash, user_id, label, created_at)
-       VALUES (?, ?, ?, ?)`
+      `UPDATE verifications SET status = 'expired' WHERE code = ? AND status = 'pending'`
     )
-    .bind(tokenHash, userId, label, Date.now())
+    .bind(code)
     .run();
 }
 
