@@ -22,7 +22,7 @@ import {
   sitemapXml,
 } from "./discoverability";
 import { STYLES_CSS, STYLE_INLINE } from "./styles";
-import { FONTS } from "./fonts";
+import { getFont } from "./fonts";
 import { injectMobileSafetyNet } from "./safety-net";
 import {
   signUnlockToken,
@@ -258,7 +258,7 @@ app.on(["GET", "HEAD"], "/sentry.js", (c) => {
 // Filenames are content-stable (Geist-400.woff2 etc.); cache forever.
 app.on(["GET", "HEAD"], "/fonts/:name", (c) => {
   const name = c.req.param("name");
-  const body = FONTS[name];
+  const body = getFont(name);
   if (!body) return c.notFound();
   return new Response(body, {
     headers: {
