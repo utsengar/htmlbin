@@ -726,6 +726,10 @@ Mandatory loop for every change:
 5. Hand the preview URL to the user, wait for explicit approval.
 6. Merge the PR → production deploys automatically.
 
+Changes that touch only root `*.md`, `docs/`, `patterns/`, `skills/` or
+`scripts/` skip the workflow: none of those paths are in the Worker bundle,
+so there is no preview URL to wait for. Review the diff and merge.
+
 Concurrency cancels superseded PR runs but never cancels a mid-flight
 `main` deploy. The only secret in GitHub is `CLOUDFLARE_API_TOKEN`
 (template "Edit Cloudflare Workers"). Worker secrets (`TOKEN_PEPPER`,
