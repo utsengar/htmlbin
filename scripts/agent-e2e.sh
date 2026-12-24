@@ -507,6 +507,21 @@ SHORT=$(curl -s -X POST "$BASE/api/drops/$SLUG/passcode" \
   -d '{"passcode":"ab"}')
 assert_contains "$SHORT" "passcode_too_short" "passcode < 4 chars rejected"
 
+# Attempts are capped at 10/min per drop + IP. 22 tries exceed the cap even if
+# the loop straddles a minute boundary.
+curl -s -o /dev/null -X POST "$BASE/api/drops/$SLUG/passcode" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"passcode":"hunter2"}'
+LIMITED=""
+for _ in $(seq 1 22); do
+  LIMITED=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/p/$SLUG/unlock" -d "passcode=wrong")
+  [ "$LIMITED" = "429" ] && break
+done
+assert_eq "$LIMITED" "429" "repeated wrong passcodes → 429"
+curl -s -o /dev/null -X POST "$BASE/api/drops/$SLUG/passcode" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"passcode":""}'
+
 # ---------------------------------------------------------------------------
 section "6. ownership + validation (second user)"
 # ---------------------------------------------------------------------------

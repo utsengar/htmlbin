@@ -31,7 +31,7 @@ export function viewerPage(
   });
 
   if (state.locked && !state.unlocked) {
-    return passcodeGatePage(env, drop, { error: false });
+    return passcodeGatePage(env, drop, { error: null });
   }
 
   const total = drop.latest_version;
@@ -298,7 +298,7 @@ ${
 export function passcodeGatePage(
   env: Bindings,
   drop: Drop,
-  state: { error: boolean }
+  state: { error: string | null }
 ): string {
   const slug = escapeHtml(drop.slug);
   const title = escapeHtml(drop.title);
@@ -345,7 +345,7 @@ ${pageHead({ verb: "GET", path: `/p/${slug}` })}
         <button type="button" id="passcode-toggle" class="gate-show" aria-label="show passcode">show</button>
       </div>
       <button type="submit" class="gate-submit">unlock</button>
-      ${state.error ? `<p class="gate-error">incorrect passcode</p>` : ""}
+      ${state.error ? `<p class="gate-error">${escapeHtml(state.error)}</p>` : ""}
     </form>
     <p class="gate-fine">soft gate · not encryption</p>
   </section>
