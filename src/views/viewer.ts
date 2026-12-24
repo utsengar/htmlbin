@@ -1,14 +1,6 @@
-import type { Bindings, Drop } from "../types";
+import type { Bindings, Drop, VersionSummary } from "../types";
 import { httpMemo, pageHead } from "./chrome";
 import { STYLE_INLINE } from "../styles";
-
-type VersionItem = {
-  version: number;
-  size_bytes: number;
-  has_context: boolean;
-  context: string | null;
-  created_at: number;
-};
 
 export function viewerPage(
   env: Bindings,
@@ -16,7 +8,7 @@ export function viewerPage(
   state: {
     unlocked: boolean;
     locked: boolean;
-    versions: VersionItem[];
+    versions: VersionSummary[];
     viewVersion: number;
     authorLogin: string | null;
   }

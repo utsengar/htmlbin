@@ -1,4 +1,10 @@
-import type { Bindings, Drop, User, Version } from "./types";
+import type {
+  Bindings,
+  Drop,
+  User,
+  Version,
+  VersionSummary,
+} from "./types";
 
 export async function getUserByTokenHash(
   db: D1Database,
@@ -199,18 +205,24 @@ export async function bumpViewCount(
     .run();
 }
 
+// Version list without the context bodies: contexts run up to 64 KB each and
+// a drop can have 200 versions, so selecting them all could pull ~12 MB.
+// Pass `contextFor` to also load the context of that one version.
 export async function listVersions(
   db: D1Database,
-  slug: string
-): Promise<Version[]> {
+  slug: string,
+  contextFor: number | null = null
+): Promise<VersionSummary[]> {
   const { results } = await db
     .prepare(
-      `SELECT slug, version, size_bytes, context, created_at
+      `SELECT version, size_bytes, created_at,
+              context IS NOT NULL AS has_context,
+              CASE WHEN version = ? THEN context END AS context
          FROM versions WHERE slug = ? ORDER BY version DESC`
     )
-    .bind(slug)
-    .all<Version>();
-  return results ?? [];
+    .bind(contextFor, slug)
+    .all<Omit<VersionSummary, "has_context"> & { has_context: number }>();
+  return (results ?? []).map((v) => ({ ...v, has_context: !!v.has_context }));
 }
 
 export async function getVersion(
