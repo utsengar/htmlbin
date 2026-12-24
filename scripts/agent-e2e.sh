@@ -205,6 +205,15 @@ grep -q "^## Make it feel like" "$TMP/skill.md" \
   && ok "SKILL.md documents brand sensing" \
   || fail "skill brand sensing" "missing"
 
+# Edge cache policy: opt-in only, and negotiated URLs must vary.
+header() { curl -sI "$BASE$1" | tr -d '\r' | grep -i "^$2:" | head -1; }
+assert_contains "$(header / cache-control)" "s-maxage" "GET / is edge-cacheable"
+assert_contains "$(header / vary)" "Accept" "GET / varies on Accept"
+assert_contains "$(header /verify cache-control)" "no-store" "/verify is never cached"
+assert_contains "$(header '/api/auth/poll?token=x' cache-control)" "no-store" "/api/auth/poll is never cached"
+assert_contains "$(header /api/me cache-control)" "no-store" "/api/me is never cached"
+assert_contains "$(header /p/nothere1 cache-control)" "no-store" "404s are never cached"
+
 # ---------------------------------------------------------------------------
 section "2. agent onboarding"
 # ---------------------------------------------------------------------------

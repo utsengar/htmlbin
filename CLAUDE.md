@@ -822,6 +822,19 @@ yourself wanting that, stop and ask the user first.
   (we use `htmlbin-cli/<version>`). Local `wrangler dev` doesn't sit
   behind that ruleset so it only bites against `htmlbin.dev` itself.
 
+## Edge caching
+
+`[cache] enabled = true` in `wrangler.toml` puts Workers Cache in front of the
+Worker, so a cacheable GET/HEAD is answered without running any of our code.
+Rules, enforced by middleware in `src/index.ts`:
+
+- **Opt-in.** A response without `Cache-Control` gets `private, no-store`.
+  Cloudflare's own default would keep it for 2 hours.
+- **`/p/*` is not stored at the edge**, so locking, editing or deleting a drop
+  takes effect right away.
+- A URL that picks its body from a request header needs `Vary`.
+- Every deploy starts with an empty cache, so no purge is needed for copy edits.
+
 ## Observability (Sentry)
 
 Both Worker (server) and browser (chrome pages) are wired to Sentry.

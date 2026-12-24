@@ -117,6 +117,25 @@ app.use("*", async (c, next) => {
   }
 });
 
+// ----- Edge cache policy ---------------------------------------------------
+//
+// Workers Cache (wrangler.toml [cache]) sits in front of this Worker and
+// follows Cache-Control. Two rules keep it safe:
+//   1. Caching is opt-in. With no Cache-Control the edge would keep a 200 for
+//      2 hours, including /api/auth/poll, which reveals a token.
+//   2. Nothing under /p/ is stored at the edge. Drops can be locked, edited or
+//      deleted at any time and must change right away. Browsers still follow
+//      the route's own Cache-Control.
+app.use("*", async (c, next) => {
+  await next();
+  if (!c.res.headers.has("cache-control")) {
+    c.res.headers.set("Cache-Control", "private, no-store");
+  }
+  if (c.req.path.startsWith("/p/")) {
+    c.res.headers.set("Cloudflare-CDN-Cache-Control", "no-store");
+  }
+});
+
 // ----- Required-config check ----------------------------------------------
 //
 // TOKEN_PEPPER is required for token hashing AND for HMAC-signed unlock
@@ -152,7 +171,9 @@ app.on(["GET", "HEAD"], "/", async (c) => {
   // baked into the bundle). 1min browser, 5min edge — the edge stops
   // hammering the Worker for repeat traffic; browser cache is short
   // enough that copy edits surface fast.
+  // Vary keeps the HTML and markdown variants of this URL apart in the cache.
   c.header("Cache-Control", "public, max-age=60, s-maxage=300");
+  c.header("Vary", "Accept");
   return c.html(landingPage(c.env));
 });
 
@@ -279,7 +300,10 @@ app.get("/favicon.svg", () => {
 });
 // Browsers still hit /favicon.ico unconditionally — point them at the SVG
 // (browsers handle the mime type; we send a 301 to keep things tidy).
-app.get("/favicon.ico", (c) => c.redirect("/favicon.svg", 301));
+app.get("/favicon.ico", (c) => {
+  c.header("Cache-Control", "public, max-age=86400");
+  return c.redirect("/favicon.svg", 301);
+});
 
 // ----- Open Graph images ------------------------------------------------
 //
