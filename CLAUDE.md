@@ -830,8 +830,12 @@ Rules, enforced by middleware in `src/index.ts`:
 
 - **Opt-in.** A response without `Cache-Control` gets `private, no-store`.
   Cloudflare's own default would keep it for 2 hours.
-- **`/p/*` is not stored at the edge**, so locking, editing or deleting a drop
-  takes effect right away.
+- **Public `/p/*` responses are stored for 60s** and tagged `drop-<slug>`.
+  Anything that changes a drop must call `purgeDrop()` (`src/edge-cache.ts`)
+  before responding. Purges can be rate-limited, so 60s is the worst case for
+  a stale copy, including right after a passcode is set. Don't raise the TTL
+  without revisiting that.
+- `view_count` is a lower bound: views served from cache aren't counted.
 - A URL that picks its body from a request header needs `Vary`.
 - Every deploy starts with an empty cache, so no purge is needed for copy edits.
 
@@ -905,6 +909,7 @@ src/
   slug.ts           ─ 9-char base62 id generator
   db.ts             ─ D1 helpers + rate limiter
   discoverability.ts─ robots.txt, llms.txt, sitemap, agent-card, openapi, api-catalog
+  edge-cache.ts     ─ per-drop cache tag + purge
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)
   types.ts          ─ shared types

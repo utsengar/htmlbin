@@ -473,6 +473,10 @@ assert_contains "$ERR_FILT" "invalid_arg" "bad filter key on GET → invalid_arg
 # Tidy up the metadata test drop so the account count stays clean
 curl -s -X DELETE "$BASE/api/drops/$SLUG_M" -H "Authorization: Bearer $TOKEN" > /dev/null
 
+# Public drops get a short, tagged edge TTL; locked ones are checked below.
+assert_contains "$(header "/p/$SLUG" cloudflare-cdn-cache-control)" "max-age=60" "public viewer has a 60s edge TTL"
+assert_contains "$(header "/p/$SLUG/raw" cache-tag)" "drop-$SLUG" "raw HTML carries the drop's cache tag"
+
 # ---------------------------------------------------------------------------
 section "5. passcode lifecycle"
 # ---------------------------------------------------------------------------
@@ -487,6 +491,9 @@ assert_eq "$LC" "302" "locked /raw returns 302"
 GATE=$(curl -s "$BASE/p/$SLUG")
 assert_contains "$GATE" "locked" "viewer shows passcode gate when locked"
 assert_contains "$GATE" "soft gate" "gate explains the lock"
+
+assert_contains "$(header "/p/$SLUG" cloudflare-cdn-cache-control)" "no-store" "locked gate is not edge-cached"
+assert_contains "$(header "/p/$SLUG/raw" cloudflare-cdn-cache-control)" "no-store" "locked raw redirect is not edge-cached"
 
 WRONG=$(curl -s -X POST "$BASE/p/$SLUG/unlock" \
   -H "Content-Type: application/x-www-form-urlencoded" --data-urlencode "passcode=nope")
