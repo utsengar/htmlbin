@@ -257,7 +257,8 @@ ${
   const chip = document.getElementById('vchip');
   const menu = document.getElementById('vmenu');
   if (chip && menu) {
-    versions.forEach(v => {
+    // Built on first click: formatting even one date is slow on old devices.
+    const buildMenu = () => versions.forEach(v => {
       const a = document.createElement('a');
       a.href = '/p/' + slug + (v.version === ${total} ? '' : '?v=' + v.version);
       a.className = 'v-item' + (v.version === viewing ? ' current' : '');
@@ -269,6 +270,7 @@ ${
         (v.has_context ? '<span class="ctx-tag">+ ctx</span>' : '');
       menu.appendChild(a);
     });
+    chip.addEventListener('click', buildMenu, { once: true });
     chip.addEventListener('click', (e) => {
       e.stopPropagation();
       menu.classList.toggle('open');
