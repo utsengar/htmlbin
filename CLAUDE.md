@@ -348,6 +348,14 @@ If you ever change the CSS in `safety-net.ts`, also update:
 The e2e test asserts both `data-htmlbin-safety` and the injected
 `name="viewport"` are present on `/p/:slug/raw`.
 
+## Published pages are sandboxed everywhere
+
+`src/sandbox.ts` holds one policy, used by the viewer's `<iframe sandbox>` and
+by the CSP `sandbox` directive on `/p/:slug/raw`. Published pages therefore
+always get an opaque origin, in the viewer, in the landing showcase, and when
+the raw URL is opened directly. **Never add `allow-same-origin`.** As a result
+`localStorage` and cookies don't work inside a drop on either route.
+
 ## Passcode (soft share gate)
 
 Drops can be gated by a **passcode** (renamed from "password" in May 2026 —
@@ -893,6 +901,7 @@ src/
   db.ts             ─ D1 helpers + rate limiter
   discoverability.ts─ robots.txt, llms.txt, sitemap, agent-card, openapi, api-catalog
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
+  sandbox.ts        ─ sandbox policy for published pages (viewer iframe + raw CSP)
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)
   types.ts          ─ shared types
   views/

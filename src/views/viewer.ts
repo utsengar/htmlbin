@@ -1,6 +1,7 @@
 import type { Bindings, Drop } from "../types";
 import { httpMemo, pageHead } from "./chrome";
 import { STYLE_INLINE } from "../styles";
+import { DROP_SANDBOX } from "../sandbox";
 
 type VersionItem = {
   version: number;
@@ -245,7 +246,7 @@ ${
 <iframe class="canvas"
         src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
         title="${title}"
-        sandbox="allow-scripts allow-forms allow-modals allow-downloads"
+        sandbox="${DROP_SANDBOX}"
         loading="lazy"></iframe>
 
 <script>

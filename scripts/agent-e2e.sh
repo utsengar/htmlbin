@@ -342,6 +342,13 @@ assert_contains "$RAW" "data-htmlbin-safety" "raw HTML carries the mobile safety
 assert_contains "$RAW" "name=\"viewport\"" "raw HTML gets a viewport meta injected when missing"
 RC=$(curl -s -o /dev/null -w "%{content_type}" "$BASE/p/$SLUG/raw")
 assert_contains "$RC" "text/html" "raw is served as text/html"
+RAW_CSP=$(curl -sI "$BASE/p/$SLUG/raw" | tr -d '\r' | grep -i '^content-security-policy:')
+assert_contains "$RAW_CSP" "sandbox allow-scripts" "raw is sandboxed when opened directly"
+if echo "$RAW_CSP" | grep -q "allow-same-origin"; then
+  fail "raw sandbox" "allow-same-origin must never be set"
+else
+  ok "raw sandbox keeps pages off htmlbin's own origin"
+fi
 
 curl -s "$BASE/api/drops/$SLUG" -H "Authorization: Bearer $TOKEN" -o "$TMP/meta.json"
 assert_json "$TMP/meta.json" '.slug' "$SLUG" "GET /api/drops/:slug returns own metadata"

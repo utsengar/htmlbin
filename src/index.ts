@@ -24,6 +24,7 @@ import {
 import { STYLES_CSS, STYLE_INLINE } from "./styles";
 import { FONTS } from "./fonts";
 import { injectMobileSafetyNet } from "./safety-net";
+import { RAW_CSP } from "./sandbox";
 import {
   signUnlockToken,
   verifyPassword,
@@ -740,10 +741,7 @@ app.on(["GET", "HEAD"], "/p/:slug/raw", async (c) => {
       // Defense-in-depth for the served HTML:
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
-      // CSP: allow inline scripts/styles (drops are user-authored), but block
-      // top-level navigation hijacking and disallow being framed by other origins.
-      "Content-Security-Policy":
-        "frame-ancestors 'self'; base-uri 'none'; form-action 'self' https:",
+      "Content-Security-Policy": RAW_CSP,
     },
   });
 });
