@@ -10,13 +10,16 @@ import {
   listVersions,
 } from "./db";
 import {
+  STILL_HELD,
   bodiesDeleted,
-  claimVersion,
-  finishClaim,
+  deleteDropStatements,
+  deleteVersionStatements,
+  heldBinds,
+  holdNextVersion,
   limitHit,
-  noteBodiesToDelete,
-  returnClaim,
+  releaseVersion,
   secondsToNextWindow,
+  slugTaken,
   unfinishedDelete,
 } from "./writes";
 import { apiError } from "./errors";
@@ -204,14 +207,16 @@ apiRoutes.post("/drops", async (c) => {
   const minute = { bucket: `write:${user.id}`, ...WRITES_PER_MINUTE };
   const daily = { bucket: `daily:${user.id}`, ...WRITES_PER_DAY };
   let slug = generateSlug();
-  const [dailyHit, minuteHit, countRes, slugRes] = await c.env.DB.batch<any>([
+  const [dailyHit, minuteHit, countRes, slugRes, staleRes] = await c.env.DB.batch<any>([
     limitHit(c.env.DB, now, daily, minute),
     limitHit(c.env.DB, now, minute),
     c.env.DB.prepare(`SELECT COUNT(*) AS n FROM drops WHERE user_id = ?`).bind(
       user.id
     ),
-    c.env.DB.prepare(`SELECT 1 FROM drops WHERE slug = ?`).bind(slug),
+    slugTaken(c.env.DB, slug),
+    unfinishedDelete(c.env.DB, now),
   ]);
+  finishOldDelete(c, staleRes);
   if (!minuteHit!.results.length) return writeRateLimited(c, now);
   if (!dailyHit!.results.length) {
     const retryAfter = secondsToNextWindow(now, daily.windowMs);
@@ -240,7 +245,7 @@ apiRoutes.post("/drops", async (c) => {
   if (slugRes!.results.length) {
     for (let i = 0; i < 5; i++) {
       slug = generateSlug();
-      if (!(await getDrop(c.env.DB, slug))) break;
+      if (!(await slugTaken(c.env.DB, slug).first())) break;
     }
   }
 
@@ -265,29 +270,25 @@ apiRoutes.post("/drops", async (c) => {
   };
   created.updated_at = created.created_at;
 
-  // Body first, rows second: a drop is never visible before its HTML is.
+  // Body first, rows second: a drop is never visible before its HTML is. If the
+  // commit reports an error it may still have landed, so the body stays.
   await c.env.DROPS_KV.put(`html:${slug}:v1`, html);
-  try {
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO drops
-           (slug, user_id, title, description, password_hash, password_salt,
-            latest_version, view_count, metadata, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`
-      ).bind(
-        slug, user.id, title, description, created.password_hash,
-        created.password_salt, metadataRaw, created.created_at,
-        created.updated_at
-      ),
-      c.env.DB.prepare(
-        `INSERT INTO versions (slug, version, size_bytes, context, created_at)
-         VALUES (?, 1, ?, ?, ?)`
-      ).bind(slug, byteLength(html), context || null, created.created_at),
-    ]);
-  } catch (e) {
-    c.executionCtx.waitUntil(discardBody(c.env, slug, 1));
-    throw e;
-  }
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO drops
+         (slug, user_id, title, description, password_hash, password_salt,
+          latest_version, view_count, metadata, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`
+    ).bind(
+      slug, user.id, title, description, created.password_hash,
+      created.password_salt, metadataRaw, created.created_at,
+      created.updated_at
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO versions (slug, version, size_bytes, context, created_at)
+       VALUES (?, 1, ?, ?, ?)`
+    ).bind(slug, byteLength(html), context || null, created.created_at),
+  ]);
 
   // Answer from the values just written. Re-reading the row could fail after
   // the drop was saved, and the caller's retry would then make a duplicate.
@@ -305,73 +306,78 @@ apiRoutes.put("/drops/:slug", async (c) => {
     return apiError(c, "invalid_slug", "Slug must be 6–12 base62 chars.", 400);
   const checked = await readUpdateBody(c);
 
-  // Ownership, limit and version number in one round trip. The claim goes
-  // before the limit hit so it can see whether that hit will be allowed.
+  // Ownership, limit and version number in one round trip. The number is taken
+  // before the limit hit so it can see whether that hit will be allowed. A body
+  // we'll refuse doesn't take one.
   const now = Date.now();
   const minute = { bucket: `write:${user.id}`, ...WRITES_PER_MINUTE };
-  const statements = [
+  const [dropRes, heldRes, minuteHit, staleRes] = await c.env.DB.batch<any>([
     c.env.DB.prepare(`SELECT * FROM drops WHERE slug = ?`).bind(slug),
-    claimVersion(c.env.DB, now, slug, user.id, minute),
+    checked instanceof Response
+      ? c.env.DB.prepare(`SELECT 1 LIMIT 0`)
+      : holdNextVersion(c.env.DB, now, slug, user.id, minute),
     limitHit(c.env.DB, now, minute),
-  ];
-  // A body we'll refuse must not take a version number.
-  if (checked instanceof Response) statements[1] = c.env.DB.prepare(`SELECT 1 LIMIT 0`);
-  const [dropRes, claimRes, minuteHit] = await c.env.DB.batch<any>(statements);
+    unfinishedDelete(c.env.DB, now),
+  ]);
+  finishOldDelete(c, staleRes);
 
+  const version = heldRes!.results[0]?.count as number | undefined;
   if (!minuteHit!.results.length) return writeRateLimited(c, now);
   const drop = dropRes!.results[0] as Drop | undefined;
   if (!drop) return apiError(c, "not_found", "No such drop.", 404);
   if (drop.user_id !== user.id)
     return apiError(c, "forbidden", "This drop belongs to another user.", 403);
-  if (drop.latest_version >= MAX_VERSIONS_PER_DROP) return versionLimit(c);
-  if (checked instanceof Response) return checked;
-
-  const version = claimRes!.results[0].count as number;
-  if (version > MAX_VERSIONS_PER_DROP) {
-    // Only when simultaneous updates take the last numbers.
-    c.executionCtx.waitUntil(returnClaim(c.env.DB, slug, version).run());
-    return versionLimit(c);
-  }
-
-  const { title, description, html, context, metadataRaw } = checked;
-  let updated: Drop | undefined;
-  try {
-    // Body first, rows second: a version is never visible before its HTML is.
-    await c.env.DROPS_KV.put(`html:${slug}:v${version}`, html);
-    const savedAt = Date.now();
-    const [, updateRes] = await c.env.DB.batch<any>([
-      c.env.DB.prepare(
-        `INSERT INTO versions (slug, version, size_bytes, context, created_at)
-         SELECT slug, ?, ?, ?, ? FROM drops WHERE slug = ? AND user_id = ?`
-      ).bind(version, byteLength(html), context || null, savedAt, slug, user.id),
-      c.env.DB.prepare(
-        `UPDATE drops
-            SET title = COALESCE(?, title),
-                description = COALESCE(?, description),
-                metadata = COALESCE(?, metadata),
-                latest_version = MAX(latest_version, ?),
-                updated_at = ?
-          WHERE slug = ? AND user_id = ?
-          RETURNING *`
-      ).bind(
-        title ?? null, description ?? null, metadataRaw,
-        version, savedAt, slug, user.id
-      ),
-      finishClaim(c.env.DB, slug, version),
-    ]);
-    updated = updateRes!.results[0];
-  } catch (e) {
-    // Clean up while the claim still keeps other updates off this number.
-    c.executionCtx.waitUntil(
-      discardBody(c.env, slug, version).finally(() =>
-        returnClaim(c.env.DB, slug, version).run()
-      )
+  if (
+    drop.latest_version >= MAX_VERSIONS_PER_DROP ||
+    (version && version > MAX_VERSIONS_PER_DROP)
+  ) {
+    if (version)
+      c.executionCtx.waitUntil(releaseVersion(c.env.DB, slug, version).run());
+    return apiError(
+      c,
+      "version_limit_reached",
+      `Per-drop version cap of ${MAX_VERSIONS_PER_DROP} reached.`,
+      429,
+      { max: MAX_VERSIONS_PER_DROP }
     );
-    throw e;
   }
+  if (checked instanceof Response) return checked;
+  if (!version) throw new Error("no version number for an allowed update");
+
+  // Body first, rows second: a version is never visible before its HTML is. If
+  // either step reports an error it may still have landed, so nothing is undone
+  // here (see holdNextVersion).
+  const { title, description, html, context, metadataRaw } = checked;
+  await c.env.DROPS_KV.put(`html:${slug}:v${version}`, html);
+  const savedAt = Date.now();
+  const held = heldBinds(slug, version, now);
+  const [, updateRes] = await c.env.DB.batch<any>([
+    c.env.DB.prepare(
+      `INSERT INTO versions (slug, version, size_bytes, context, created_at)
+       SELECT slug, ?, ?, ?, ? FROM drops
+        WHERE slug = ? AND user_id = ? AND ${STILL_HELD}`
+    ).bind(version, byteLength(html), context || null, savedAt, slug, user.id, ...held),
+    c.env.DB.prepare(
+      `UPDATE drops
+          SET title = COALESCE(?, title),
+              description = COALESCE(?, description),
+              metadata = COALESCE(?, metadata),
+              latest_version = MAX(latest_version, ?),
+              updated_at = ?
+        WHERE slug = ? AND user_id = ? AND ${STILL_HELD}
+        RETURNING *`
+    ).bind(
+      title ?? null, description ?? null, metadataRaw,
+      version, savedAt, slug, user.id, ...held
+    ),
+    releaseVersion(c.env.DB, slug, version),
+  ]);
+  const updated = updateRes!.results[0] as Drop | undefined;
   if (!updated) {
-    // The drop was deleted while this update was in flight.
-    c.executionCtx.waitUntil(discardBody(c.env, slug, version));
+    // The drop was deleted while this update was in flight. Its slug is never
+    // given to another drop, so the body can go.
+    if (await getDrop(c.env.DB, slug)) throw new Error("version number expired");
+    c.executionCtx.waitUntil(c.env.DROPS_KV.delete(`html:${slug}:v${version}`));
     return apiError(c, "not_found", "No such drop.", 404);
   }
   return c.json(serializeDrop(updated, c.env.PUBLIC_URL));
@@ -446,22 +452,23 @@ apiRoutes.patch("/drops/:slug", async (c) => {
     metadataRaw = m.raw;
   }
 
-  await c.env.DB.prepare(
+  const updated = await c.env.DB.prepare(
     `UPDATE drops
         SET title = COALESCE(?, title),
             description = COALESCE(?, description),
             metadata = COALESCE(?, metadata),
             updated_at = ?
-      WHERE slug = ? AND user_id = ?`
+      WHERE slug = ? AND user_id = ?
+      RETURNING *`
   )
     .bind(
       title ?? null, description ?? null, metadataRaw,
       Date.now(), slug, user.id
     )
-    .run();
-
-  const updated = await getDrop(c.env.DB, slug);
-  return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
+    .first<Drop>();
+  // Deleted since the check above.
+  if (!updated) return apiError(c, "not_found", "No such drop.", 404);
+  return c.json(serializeDrop(updated, c.env.PUBLIC_URL));
 });
 
 // ───────────────────────────────────────────────────────────────────────
@@ -543,14 +550,20 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
   if (!isValidSlug(slug) || !Number.isFinite(n) || n < 1)
     return apiError(c, "invalid_arg", "Slug or version is malformed.", 400);
 
-  const drop = await getDrop(c.env.DB, slug);
+  const now = Date.now();
+  const dropRow = c.env.DB.prepare(`SELECT * FROM drops WHERE slug = ?`).bind(slug);
+  const results = await c.env.DB.batch<any>([
+    dropRow,
+    c.env.DB.prepare(`SELECT version FROM versions WHERE slug = ?`).bind(slug),
+    ...deleteVersionStatements(c.env.DB, now, slug, user.id, n),
+    dropRow,
+  ]);
+  const drop = results[0]!.results[0] as Drop | undefined;
   if (!drop) return apiError(c, "not_found", "No such drop.", 404);
   if (drop.user_id !== user.id)
     return apiError(c, "forbidden", "This drop belongs to another user.", 403);
-
-  const versions = await listVersions(c.env.DB, slug);
-  const target = versions.find((v) => v.version === n);
-  if (!target)
+  const versions = results[1]!.results as { version: number }[];
+  if (!versions.some((v) => v.version === n))
     return apiError(c, "version_not_found", "No such version on this drop.", 404);
   if (versions.length <= 1)
     return apiError(
@@ -560,26 +573,16 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
       409
     );
 
-  await c.env.DROPS_KV.delete(`html:${slug}:v${n}`);
-  await c.env.DB.prepare(
-    `DELETE FROM versions WHERE slug = ? AND version = ?`
-  )
-    .bind(slug, n)
-    .run();
-
-  if (n === drop.latest_version) {
-    const newLatest = Math.max(
-      ...versions.filter((v) => v.version !== n).map((v) => v.version)
-    );
-    await c.env.DB.prepare(
-      `UPDATE drops SET latest_version = ?, updated_at = ? WHERE slug = ?`
-    )
-      .bind(newLatest, Date.now(), slug)
-      .run();
+  // The version is already gone for every reader. Its number is free again only
+  // once its body is surely gone; if this fails, deleting the drop removes it.
+  try {
+    if (await deleteKey(c.env.DROPS_KV, `html:${slug}:v${n}`))
+      await releaseVersion(c.env.DB, slug, n).run();
+  } catch (e) {
+    console.error("version body left to delete", slug, n, e);
   }
-
-  const updated = await getDrop(c.env.DB, slug);
-  return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
+  const updated = results[results.length - 1]!.results[0] as Drop;
+  return c.json(serializeDrop(updated, c.env.PUBLIC_URL));
 });
 
 // ───────────────────────────────────────────────────────────────────────
@@ -593,31 +596,25 @@ apiRoutes.delete("/drops/:slug", async (c) => {
 
   // Rows first, in one transaction: from here on no route can serve the drop.
   // The same transaction notes which bodies are left to remove, so a failed or
-  // interrupted cleanup is finished by a later delete instead of forgotten.
+  // interrupted cleanup is finished by the next write instead of forgotten.
   const now = Date.now();
-  const owned = [slug, user.id] as const;
-  const [dropRes, , , , staleRes] = await c.env.DB.batch<any>([
+  const [dropRes, ...rest] = await c.env.DB.batch<any>([
     c.env.DB.prepare(`SELECT * FROM drops WHERE slug = ?`).bind(slug),
-    noteBodiesToDelete(c.env.DB, now, slug, user.id),
-    c.env.DB.prepare(
-      `DELETE FROM versions WHERE slug IN
-         (SELECT slug FROM drops WHERE slug = ? AND user_id = ?)`
-    ).bind(...owned),
-    c.env.DB.prepare(`DELETE FROM drops WHERE slug = ? AND user_id = ?`).bind(
-      ...owned
+    ...deleteDropStatements(c.env.DB, now, slug, user.id),
+    c.env.DB.prepare(`SELECT count FROM rate_limits WHERE bucket = ?`).bind(
+      `delete:${slug}`
     ),
     unfinishedDelete(c.env.DB, now),
   ]);
-
-  const stale = staleRes!.results[0] as { slug: string; latest: number } | undefined;
-  if (stale) c.executionCtx.waitUntil(deleteBodies(c.env, stale.slug, stale.latest));
+  finishOldDelete(c, rest[rest.length - 1]);
 
   const drop = dropRes!.results[0] as Drop | undefined;
   if (!drop) return apiError(c, "not_found", "No such drop.", 404);
   if (drop.user_id !== user.id)
     return apiError(c, "forbidden", "This drop belongs to another user.", 403);
 
-  c.executionCtx.waitUntil(deleteBodies(c.env, slug, drop.latest_version));
+  const highest = rest[rest.length - 2]!.results[0].count as number;
+  c.executionCtx.waitUntil(deleteBodies(c.env, slug, highest));
   return new Response(null, { status: 204 });
 });
 
@@ -641,13 +638,14 @@ apiRoutes.post("/drops/:slug/passcode", async (c) => {
   if (!body || typeof body.passcode !== "string")
     return apiError(c, "passcode_required", "Body must include `passcode`.", 400);
 
+  let updated: Drop | null;
   if (body.passcode === "") {
-    await c.env.DB.prepare(
+    updated = await c.env.DB.prepare(
       `UPDATE drops SET password_hash = NULL, password_salt = NULL,
-              updated_at = ? WHERE slug = ?`
+              updated_at = ? WHERE slug = ? RETURNING *`
     )
       .bind(Date.now(), slug)
-      .run();
+      .first<Drop>();
   } else {
     if (body.passcode.length < 4)
       return apiError(
@@ -658,21 +656,42 @@ apiRoutes.post("/drops/:slug/passcode", async (c) => {
         { min: 4 }
       );
     const { hash, salt } = await hashPassword(body.passcode);
-    await c.env.DB.prepare(
+    updated = await c.env.DB.prepare(
       `UPDATE drops SET password_hash = ?, password_salt = ?, updated_at = ?
-         WHERE slug = ?`
+         WHERE slug = ? RETURNING *`
     )
       .bind(hash, salt, Date.now(), slug)
-      .run();
+      .first<Drop>();
   }
 
-  const updated = await getDrop(c.env.DB, slug);
-  return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
+  // Deleted since the check above.
+  if (!updated) return apiError(c, "not_found", "No such drop.", 404);
+  return c.json(serializeDrop(updated, c.env.PUBLIC_URL));
 });
 
 // ───────────────────────────────────────────────────────────────────────
 // Helpers
 // ───────────────────────────────────────────────────────────────────────
+
+// Finish one interrupted delete that a write's batch turned up.
+function finishOldDelete(c: any, found: D1Result<any> | undefined): void {
+  const old = found?.results[0] as { slug: string; latest: number } | undefined;
+  if (old) c.executionCtx.waitUntil(deleteBodies(c.env, old.slug, old.latest));
+}
+
+// Deletes are repeatable, so ride out a brief storage error. Returns whether
+// the first try worked: after an error, that try may still land later.
+async function deleteKey(kv: KVNamespace, key: string): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await kv.delete(key);
+      return attempt === 1;
+    } catch (e) {
+      if (attempt === 3) throw e;
+      await new Promise((r) => setTimeout(r, 200 * attempt));
+    }
+  }
+}
 
 // Delete the KV bodies for v1..latest, a few at a time, then the note that
 // they were left to delete. If anything fails the note stays.
@@ -683,7 +702,7 @@ async function deleteBodies(
 ): Promise<void> {
   let next = 1;
   const lane = async () => {
-    while (next <= latest) await env.DROPS_KV.delete(`html:${slug}:v${next++}`);
+    while (next <= latest) await deleteKey(env.DROPS_KV, `html:${slug}:v${next++}`);
   };
   const lanes = await Promise.allSettled(
     Array.from({ length: KV_DELETE_CONCURRENCY }, lane)
@@ -837,27 +856,6 @@ function writeRateLimited(c: any, now: number): Response {
     429,
     { retry_after_seconds: retryAfter }
   );
-}
-
-function versionLimit(c: any): Response {
-  return apiError(
-    c,
-    "version_limit_reached",
-    `Per-drop version cap of ${MAX_VERSIONS_PER_DROP} reached.`,
-    429,
-    { max: MAX_VERSIONS_PER_DROP }
-  );
-}
-
-// Remove the body of a write that didn't commit. A commit can succeed even
-// though its answer never reached us, so keep the body if the version exists.
-async function discardBody(
-  env: Bindings,
-  slug: string,
-  version: number
-): Promise<void> {
-  if (!(await getVersion(env.DB, slug, version)))
-    await env.DROPS_KV.delete(`html:${slug}:v${version}`);
 }
 
 // Defensive runtime check at JSON-body boundaries: JSON.parse will happily

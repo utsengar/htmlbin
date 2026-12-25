@@ -31,6 +31,7 @@ import {
 import {
   bumpViewCount,
   getDrop,
+  getDropForRaw,
   getDropForView,
 } from "./db";
 import { isValidSlug } from "./slug";
@@ -590,13 +591,15 @@ app.route("/", githubOAuthRoutes);
 //
 // Latest version last seen per slug in this isolate. Only ever a hint about
 // which body to start reading: whether a drop exists, is locked, and which
-// version is current is decided by the D1 read on every request.
-const latestSeen = new Map<string, number>();
+// version is current is decided by the D1 read on every request. `updated_at`
+// tells a reused version number from the one we saw.
+type Seen = { version: number; updated_at: number };
+const latestSeen = new Map<string, Seen>();
 const LATEST_SEEN_MAX = 1000;
 
-function rememberLatest(slug: string, version: number): void {
+function rememberLatest(slug: string, drop: { latest_version: number; updated_at: number }): void {
   latestSeen.delete(slug);
-  latestSeen.set(slug, version);
+  latestSeen.set(slug, { version: drop.latest_version, updated_at: drop.updated_at });
   if (latestSeen.size > LATEST_SEEN_MAX)
     latestSeen.delete(latestSeen.keys().next().value!);
 }
@@ -619,7 +622,7 @@ app.on(["GET", "HEAD"], "/p/:slug", async (c) => {
   );
   if (!found) return c.notFound();
   const { drop, versions } = found;
-  rememberLatest(slug, drop.latest_version);
+  rememberLatest(slug, drop);
 
   const locked = !!drop.password_hash;
   const unlocked = !locked || cookieOk;
@@ -711,17 +714,23 @@ app.on(["GET", "HEAD"], "/p/:slug/raw", async (c) => {
   const requested = parseInt(c.req.query("v") ?? "", 10);
   const seen = latestSeen.get(slug);
   const guess =
-    seen && requested >= 1 && requested <= seen ? requested : seen;
+    seen && requested >= 1 && requested <= seen.version
+      ? requested
+      : seen?.version;
   const early = guess
     ? c.env.DROPS_KV.get(`html:${slug}:v${guess}`).catch(() => null)
     : null;
 
-  const drop = await getDrop(c.env.DB, slug);
+  const drop = await getDropForRaw(
+    c.env.DB,
+    slug,
+    Number.isFinite(requested) ? requested : null
+  );
   if (!drop) {
     latestSeen.delete(slug);
     return c.notFound();
   }
-  rememberLatest(slug, drop.latest_version);
+  rememberLatest(slug, drop);
 
   if (drop.password_hash) {
     const cookie = getCookie(c.req.header("Cookie") ?? "", `wu_${slug}`);
@@ -734,6 +743,8 @@ app.on(["GET", "HEAD"], "/p/:slug/raw", async (c) => {
     }
   }
 
+  if (!drop.version_exists) return c.notFound();
+
   // ?v=N selects a specific version; default = latest.
   const v =
     requested >= 1 && requested <= drop.latest_version
@@ -741,7 +752,7 @@ app.on(["GET", "HEAD"], "/p/:slug/raw", async (c) => {
       : drop.latest_version;
 
   const html =
-    (v === guess && (await early)) ||
+    (v === guess && drop.updated_at === seen!.updated_at && (await early)) ||
     (await c.env.DROPS_KV.get(`html:${slug}:v${v}`));
   if (!html) return c.notFound();
 

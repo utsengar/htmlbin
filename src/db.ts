@@ -169,6 +169,28 @@ export async function getDropForView(
   };
 }
 
+// The drop plus whether the version /raw is about to serve still exists. Same
+// ?v=N rule as getDropForView. The rows decide, not the stored body: a body
+// can outlive a failed update or a deleted version for a while.
+export async function getDropForRaw(
+  db: D1Database,
+  slug: string,
+  version: number | null
+): Promise<(Drop & { version_exists: number }) | null> {
+  return db
+    .prepare(
+      `SELECT d.*, EXISTS (
+                SELECT 1 FROM versions v
+                 WHERE v.slug = d.slug
+                   AND v.version = CASE WHEN ?2 BETWEEN 1 AND d.latest_version
+                                        THEN ?2 ELSE d.latest_version END
+              ) AS version_exists
+         FROM drops d WHERE d.slug = ?1`
+    )
+    .bind(slug, version)
+    .first();
+}
+
 export type DropSort = "created_at" | "updated_at" | "view_count";
 export type SortOrder = "asc" | "desc";
 
