@@ -304,6 +304,34 @@ assert_eq "$B401" "401" "bad token → 401"
 N401=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/drops")
 assert_eq "$N401" "401" "no auth → 401"
 
+# Every authed route, exact paths included, must reject a missing and a bad token.
+while read -r M P; do
+  ARGS=(-X "$M"); [ "$M" = HEAD ] && ARGS=(-I)
+  NOTOK=$(curl -s -o /dev/null -w "%{http_code}" "${ARGS[@]}" "$BASE$P")
+  BADTOK=$(curl -s -o /dev/null -w "%{http_code}" "${ARGS[@]}" "$BASE$P" -H "Authorization: Bearer hb_nope")
+  assert_eq "$NOTOK $BADTOK" "401 401" "$M $P without / with a bad token → 401"
+done <<'ROUTES'
+GET /api/me
+HEAD /api/me
+GET /api/tokens
+HEAD /api/tokens
+DELETE /api/tokens/0123456789ab
+GET /api/drops
+HEAD /api/drops
+POST /api/drops
+GET /api/drops/aB3xK7gPq
+HEAD /api/drops/aB3xK7gPq
+PUT /api/drops/aB3xK7gPq
+PATCH /api/drops/aB3xK7gPq
+DELETE /api/drops/aB3xK7gPq
+POST /api/drops/aB3xK7gPq/passcode
+GET /api/drops/aB3xK7gPq/versions
+HEAD /api/drops/aB3xK7gPq/versions
+GET /api/drops/aB3xK7gPq/v/1
+HEAD /api/drops/aB3xK7gPq/v/1
+DELETE /api/drops/aB3xK7gPq/v/1
+ROUTES
+
 ME=$(curl -s "$BASE/api/me" -H "Authorization: Bearer $TOKEN")
 assert_contains "$ME" '"user_id"' "/api/me returns user_id with valid token"
 
