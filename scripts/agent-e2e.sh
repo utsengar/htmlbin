@@ -352,13 +352,15 @@ assert_json "$TMP/list.json" "[.data[] | select(.slug==\"$SLUG\")] | length" '1'
 assert_json "$TMP/list.json" '.pagination.page' '1' "GET /api/drops returns pagination block"
 
 # Update
-jq -n '{html:"<h1>updated by agent</h1>"}' \
+jq -n '{html:"<h1>updated by agent</h1>",context:"e2e <context>"}' \
 | curl -s -X PUT "$BASE/api/drops/$SLUG" \
     -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
     -d @- -o "$TMP/updated.json"
 assert_json "$TMP/updated.json" '.slug' "$SLUG" "PUT /api/drops/:slug returns slug"
 RAW2=$(curl -s "$BASE/p/$SLUG/raw")
 assert_contains "$RAW2" "updated by agent" "raw HTML reflects update"
+ORDER=$(curl -s "$BASE/p/$SLUG" | grep -o '<iframe class="canvas"\|id="ctxPanel"\|e2e &lt;context&gt;' | tr '\n' ' ')
+assert_eq "$ORDER" '<iframe class="canvas" id="ctxPanel" e2e &lt;context&gt; ' "viewer sends the drop's iframe before the context text"
 
 # ---------------------------------------------------------------------------
 section "4b. metadata — owner-side tag bag + lookup-then-mutate"

@@ -236,17 +236,17 @@ ${
       : `an agent`
   }, hosted on <a href="/">htmlbin</a>.
 </div>
+<iframe class="canvas"
+        src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
+        title="${title}"
+        sandbox="allow-scripts allow-forms allow-modals allow-downloads"
+        loading="lazy"></iframe>
 ${
   contextText
     ? /* html */ `<div class="ctx-panel" id="ctxPanel">
     <span class="ctx-label">Context for v${current}</span>${escapeHtml(contextText)}</div>`
     : ""
 }
-<iframe class="canvas"
-        src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
-        title="${title}"
-        sandbox="allow-scripts allow-forms allow-modals allow-downloads"
-        loading="lazy"></iframe>
 
 <script>
 (function () {
@@ -283,6 +283,12 @@ ${
   const tog = document.getElementById('ctxToggle');
   const pan = document.getElementById('ctxPanel');
   if (tog && pan) {
+    // The panel is sent after the iframe so up to 64 KB of context can't
+    // delay the drop. On first open it moves above the iframe, where it is
+    // shown and read. Never move the iframe: that reloads the drop.
+    tog.addEventListener('click', () => {
+      document.querySelector('iframe.canvas').before(pan);
+    }, { once: true });
     tog.addEventListener('click', () => {
       pan.classList.toggle('open');
       tog.classList.toggle('open');

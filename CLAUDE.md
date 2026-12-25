@@ -378,6 +378,12 @@ The viewer exposes it under a discreet "context" disclosure when present.
 **Opt-in per request — agents must only include it when the human has
 agreed; it can be sensitive.**
 
+The panel is written *after* the iframe in the viewer's HTML: context can
+be 64 KB, and the browser can't request the drop until it reaches the
+iframe tag. The toggle moves the panel above the iframe on first open, so
+reading and tab order are unchanged. Never move the iframe itself — that
+reloads the drop.
+
 ## Drop metadata (owner-side tag bag)
 
 Each drop carries a `metadata` field: a flat `Record<string,string>`
