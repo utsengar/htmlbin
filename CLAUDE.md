@@ -174,6 +174,10 @@ existing hb_… token" UX was deleted in the same change.
 verify code as the OAuth `state` param — it's already a short-lived,
 single-use secret. The callback re-checks `verifications.status` after
 GitHub returns, in case the row expired during the round-trip.
+Both GitHub calls time out after 10 s each (headers and body) and show the
+"Couldn't reach GitHub" page. No token is minted and the request stays
+pending, so the same link works for another try until it expires. That try
+goes through GitHub again and gets a new OAuth code.
 
 **Never mint a token in the callback.** Signing in proves who the human
 is, not that they started this request, and GitHub usually skips its own
@@ -617,7 +621,8 @@ WASM gotchas (don't relitigate):
 - Geist + Geist Mono are fetched once from jsDelivr `@fontsource/geist`,
   cached in module memory, then bundled into a single KV blob
   (`og-fonts:v1`) so cold starts only do the network fetch once per
-  edge node lifetime.
+  edge node lifetime. The fetch gives up after 5 s and the route falls
+  back to the SVG; failures are not cached.
 - Rendered PNGs are KV-cached per slug+version
   (`og-png:<slug>:v<n>:<rev>`) and per landing
   (`og-png:landing:v<rev>`). Bump the `:rev` suffix to invalidate.

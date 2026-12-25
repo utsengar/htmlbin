@@ -70,6 +70,11 @@ const FONT_URLS = {
 
 const KV_KEY = "og-fonts:v1";
 
+// Covers headers and body of all three files together (~64 KB). A hung CDN
+// then fails the render and the route falls back to the SVG card. Failures
+// are never stored, so the next request tries again.
+const FONT_TIMEOUT_MS = 5_000;
+
 async function ensureFonts(env: Bindings): Promise<FontSet> {
   if (fontsCache) return fontsCache;
 
@@ -82,10 +87,11 @@ async function ensureFonts(env: Bindings): Promise<FontSet> {
 
   // Cold path: fetch all three font files in parallel, pack into a single
   // KV blob so the next isolate cold-start needs only one KV read.
+  const signal = AbortSignal.timeout(FONT_TIMEOUT_MS);
   const [geist500, geistMono400, geistMono500] = await Promise.all([
-    fetch(FONT_URLS.geist500).then(failOnNotOk).then((r) => r.arrayBuffer()),
-    fetch(FONT_URLS.geistMono400).then(failOnNotOk).then((r) => r.arrayBuffer()),
-    fetch(FONT_URLS.geistMono500).then(failOnNotOk).then((r) => r.arrayBuffer()),
+    fetch(FONT_URLS.geist500, { signal }).then(failOnNotOk).then((r) => r.arrayBuffer()),
+    fetch(FONT_URLS.geistMono400, { signal }).then(failOnNotOk).then((r) => r.arrayBuffer()),
+    fetch(FONT_URLS.geistMono500, { signal }).then(failOnNotOk).then((r) => r.arrayBuffer()),
   ]);
 
   fontsCache = [
