@@ -111,3 +111,44 @@ export function returnClaim(
     )
     .bind(claimBucket(slug), version);
 }
+
+// Bodies left to remove after a drop's rows are gone, kept in rate_limits for
+// the same reason as claims. `count` is the highest version to remove.
+const DELETE_PREFIX = "delete:";
+// Long enough that a cleanup still running in its own request is left alone.
+const DELETE_GRACE_MS = 60_000;
+
+export function noteBodiesToDelete(
+  db: D1Database,
+  now: number,
+  slug: string,
+  userId: string
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT OR REPLACE INTO rate_limits (bucket, count, window_start)
+       SELECT ? || slug, latest_version, ? FROM drops WHERE slug = ? AND user_id = ?`
+    )
+    .bind(DELETE_PREFIX, now, slug, userId);
+}
+
+export function bodiesDeleted(db: D1Database, slug: string): D1PreparedStatement {
+  return db
+    .prepare(`DELETE FROM rate_limits WHERE bucket = ?`)
+    .bind(DELETE_PREFIX + slug);
+}
+
+// One earlier delete whose bodies were never all removed, if there is any.
+export function unfinishedDelete(
+  db: D1Database,
+  now: number
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT substr(bucket, ?) AS slug, count AS latest FROM rate_limits
+        WHERE bucket > ? AND bucket < ? AND window_start < ? LIMIT 1`
+    )
+    .bind(
+      DELETE_PREFIX.length + 1, DELETE_PREFIX, "delete;", now - DELETE_GRACE_MS
+    );
+}

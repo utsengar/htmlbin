@@ -587,6 +587,42 @@ curl -s "$BASE/api/drops" -H "Authorization: Bearer $TOKEN2" -o "$TMP/list2.json
 assert_json "$TMP/list2.json" '.data | length' '0' "second agent's list is empty"
 
 # ---------------------------------------------------------------------------
+section "6b. simultaneous updates + next-request privacy"
+# ---------------------------------------------------------------------------
+curl -s -X POST "$BASE/api/drops" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"race","html":"<p>one</p>"}' -o "$TMP/race.json"
+SLUG_R=$(jq -r .slug < "$TMP/race.json")
+for X in AAA BBB; do
+  curl -s -o /dev/null -w "%{http_code}\n" -X PUT "$BASE/api/drops/$SLUG_R" \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -d "{\"html\":\"<p>$X</p>\",\"context\":\"$X\"}" > "$TMP/race-$X" &
+done
+wait
+assert_eq "$(sort -u "$TMP/race-AAA" "$TMP/race-BBB")" "200" "two simultaneous PUTs both succeed"
+for N in 2 3; do
+  CTX=$(curl -s "$BASE/api/drops/$SLUG_R/v/$N" -H "Authorization: Bearer $TOKEN" | jq -r .context)
+  assert_contains "$(curl -s "$BASE/p/$SLUG_R/raw?v=$N")" "<p>$CTX</p>" "v$N serves its own HTML"
+done
+NEXT=$(curl -s -X PUT "$BASE/api/drops/$SLUG_R" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"html":"<p>four</p>"}' | jq -r .latest_version)
+assert_eq "$NEXT" "4" "the next update continues the numbering"
+assert_contains "$(curl -s "$BASE/p/$SLUG_R/raw")" "<p>four</p>" "/raw serves an update on the next request"
+
+curl -s -o /dev/null -X POST "$BASE/api/drops/$SLUG_R/passcode" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"passcode":"abcd"}'
+LOCKED_RAW=$(curl -s -w "%{http_code}" "$BASE/p/$SLUG_R/raw")
+assert_eq "$LOCKED_RAW" "302" "locking stops /raw on the next request, with no body"
+if curl -s "$BASE/p/$SLUG_R" | grep -q "<iframe"; then
+  fail "locking shows the gate on the next request" "viewer still served"
+else ok "locking shows the gate on the next request"; fi
+curl -s -o /dev/null -X POST "$BASE/api/drops/$SLUG_R/passcode" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"passcode":""}'
+curl -s -o /dev/null "$BASE/p/$SLUG_R/raw"
+curl -s -o /dev/null -X DELETE "$BASE/api/drops/$SLUG_R" -H "Authorization: Bearer $TOKEN"
+assert_eq "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/p/$SLUG_R/raw?v=2")" "404" "deleting stops /raw on the next request"
+
+# ---------------------------------------------------------------------------
 section "7. cleanup"
 # ---------------------------------------------------------------------------
 DCODE=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$BASE/api/drops/$SLUG" \

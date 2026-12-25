@@ -315,12 +315,24 @@ current head.
 `?v=N` query param on the viewer + raw routes pins to a specific
 version. Default = latest.
 
-**Deleting a drop: KV bodies first, D1 rows last.** The row is the only
-record that the bodies exist. If a body delete fails, the owner gets a 500
-and can send the same DELETE again. Deleting the rows first would answer
-faster, but a crash could then strand HTML that nobody can find or remove.
-Bodies go 6 at a time because that is the runtime's limit on open
+**Deleting a drop: D1 rows first, KV bodies after the response.** Once the
+rows are gone no route can serve the drop. The same transaction writes a
+`delete:<slug>` note, and the note goes only when every body has. If a body
+delete fails, the next `DELETE` by anyone, a minute or more later, finishes
+the job. Bodies go 6 at a time because that is the runtime's limit on open
 connections per request, and the KV binding has no bulk delete.
+
+**Storage trips are the cost, so batch them** (`src/writes.ts`,
+`getDropForView()` in `src/db.ts`). A view is one D1 batch, `/raw` is one D1
+read with the KV read beside it when the isolate knows the version, and a
+publish or update is three D1 trips plus one KV write. D1 decides existence,
+lock state and version on every request; nothing in memory or KV may.
+
+**Updates claim a version number before writing HTML** (`version:<slug>` in
+`rate_limits`), so two simultaneous `PUT`s become two versions instead of
+overwriting each other's body. The HTML is always written before the rows
+that make it visible. `rate_limits` therefore holds more than rate limits: if
+you ever add a cleanup job, leave `delete:*` rows alone.
 
 ## Mobile safety net (injected into every served drop)
 
@@ -898,6 +910,7 @@ src/
   crypto.ts         ─ Web Crypto wrappers
   slug.ts           ─ 9-char base62 id generator
   db.ts             ─ D1 helpers + rate limiter
+  writes.ts         ─ statements the write path batches: limits, version claims, delete notes
   discoverability.ts─ robots.txt, llms.txt, sitemap, agent-card, openapi, api-catalog
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)

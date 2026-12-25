@@ -10,11 +10,14 @@ import {
   listVersions,
 } from "./db";
 import {
+  bodiesDeleted,
   claimVersion,
   finishClaim,
   limitHit,
+  noteBodiesToDelete,
   returnClaim,
   secondsToNextWindow,
+  unfinishedDelete,
 } from "./writes";
 import { apiError } from "./errors";
 
@@ -588,29 +591,33 @@ apiRoutes.delete("/drops/:slug", async (c) => {
   if (!isValidSlug(slug))
     return apiError(c, "invalid_slug", "Slug must be 6–12 base62 chars.", 400);
 
-  const drop = await getDrop(c.env.DB, slug);
+  // Rows first, in one transaction: from here on no route can serve the drop.
+  // The same transaction notes which bodies are left to remove, so a failed or
+  // interrupted cleanup is finished by a later delete instead of forgotten.
+  const now = Date.now();
+  const owned = [slug, user.id] as const;
+  const [dropRes, , , , staleRes] = await c.env.DB.batch<any>([
+    c.env.DB.prepare(`SELECT * FROM drops WHERE slug = ?`).bind(slug),
+    noteBodiesToDelete(c.env.DB, now, slug, user.id),
+    c.env.DB.prepare(
+      `DELETE FROM versions WHERE slug IN
+         (SELECT slug FROM drops WHERE slug = ? AND user_id = ?)`
+    ).bind(...owned),
+    c.env.DB.prepare(`DELETE FROM drops WHERE slug = ? AND user_id = ?`).bind(
+      ...owned
+    ),
+    unfinishedDelete(c.env.DB, now),
+  ]);
+
+  const stale = staleRes!.results[0] as { slug: string; latest: number } | undefined;
+  if (stale) c.executionCtx.waitUntil(deleteBodies(c.env, stale.slug, stale.latest));
+
+  const drop = dropRes!.results[0] as Drop | undefined;
   if (!drop) return apiError(c, "not_found", "No such drop.", 404);
   if (drop.user_id !== user.id)
     return apiError(c, "forbidden", "This drop belongs to another user.", 403);
 
-  // Bodies first, rows last. The row is the only record that bodies exist,
-  // so if a delete fails the owner still has a drop to retry against, and a
-  // 204 always means every body is gone. waitUntil lets the work finish if
-  // the client disconnects; allSettled because `await work` already reports
-  // the error.
-  const work = (async () => {
-    await deleteBodies(c.env.DROPS_KV, slug, drop.latest_version);
-    await c.env.DB.batch([
-      c.env.DB.prepare(`DELETE FROM versions WHERE slug = ?`).bind(slug),
-      c.env.DB.prepare(`DELETE FROM drops WHERE slug = ? AND user_id = ?`).bind(
-        slug,
-        user.id
-      ),
-    ]);
-  })();
-  c.executionCtx.waitUntil(Promise.allSettled([work]));
-  await work;
-
+  c.executionCtx.waitUntil(deleteBodies(c.env, slug, drop.latest_version));
   return new Response(null, { status: 204 });
 });
 
@@ -667,23 +674,26 @@ apiRoutes.post("/drops/:slug/passcode", async (c) => {
 // Helpers
 // ───────────────────────────────────────────────────────────────────────
 
-// Delete the KV bodies for v1..latest, a few at a time. Waits for every lane
-// to stop before throwing, so nothing is still running when the caller sees
-// the error.
+// Delete the KV bodies for v1..latest, a few at a time, then the note that
+// they were left to delete. If anything fails the note stays.
 async function deleteBodies(
-  kv: KVNamespace,
+  env: Bindings,
   slug: string,
   latest: number
 ): Promise<void> {
   let next = 1;
   const lane = async () => {
-    while (next <= latest) await kv.delete(`html:${slug}:v${next++}`);
+    while (next <= latest) await env.DROPS_KV.delete(`html:${slug}:v${next++}`);
   };
   const lanes = await Promise.allSettled(
     Array.from({ length: KV_DELETE_CONCURRENCY }, lane)
   );
   const failed = lanes.find((l) => l.status === "rejected");
-  if (failed) throw failed.reason;
+  if (failed) {
+    console.error("drop bodies left to delete", slug, failed.reason);
+    return;
+  }
+  await bodiesDeleted(env.DB, slug).run();
 }
 
 // Parse and validate a create body. Returns the error response to send, or the
