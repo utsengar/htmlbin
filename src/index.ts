@@ -25,6 +25,8 @@ import { STYLES_CSS, STYLE_INLINE } from "./styles";
 import { FONTS } from "./fonts";
 import { injectMobileSafetyNet } from "./safety-net";
 import { RAW_CSP } from "./sandbox";
+import { registerVisitorRoutes, runSchedule } from "./live";
+import { PAGE_SCRIPT } from "./page-script";
 import {
   signUnlockToken,
   verifyPassword,
@@ -746,6 +748,16 @@ app.on(["GET", "HEAD"], "/p/:slug/raw", async (c) => {
   });
 });
 
+// ----- Live pages -----------------------------------------------------------
+registerVisitorRoutes(app);
+
+app.on(["GET", "HEAD"], "/page.js", (c) =>
+  c.body(PAGE_SCRIPT, 200, {
+    "Content-Type": "application/javascript; charset=utf-8",
+    "Cache-Control": "public, max-age=300, s-maxage=3600",
+  })
+);
+
 // ----- 404 ----------------------------------------------------------------
 app.notFound((c) => {
   return c.html(notFoundHtml(c.env.PUBLIC_URL), 404);
@@ -822,6 +834,7 @@ ${STYLE_INLINE}
 // SENTRY_DSN is unset (dev or pre-setup) the SDK no-ops cleanly.
 const handler: ExportedHandler<Bindings> = {
   fetch: (request, env, ctx) => app.fetch(request, env, ctx),
+  scheduled: (_event, env, ctx) => ctx.waitUntil(runSchedule(env)),
 };
 
 export default Sentry.withSentry(

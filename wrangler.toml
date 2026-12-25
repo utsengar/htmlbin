@@ -17,6 +17,11 @@ routes = [
   { pattern = "www.htmlbin.dev", custom_domain = true }
 ]
 
+# Refreshes due feeds and clears expired responses (runSchedule in src/live.ts).
+# Only `wrangler deploy` applies this; PR previews never run it.
+[triggers]
+crons = ["*/5 * * * *"]
+
 [observability]
 enabled = true
 

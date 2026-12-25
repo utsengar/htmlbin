@@ -94,12 +94,12 @@ curl -s "$BASE/.well-known/patterns/index.json" -o "$TMP/patterns.json"
 jq -e . < "$TMP/patterns.json" > /dev/null \
   && ok "patterns/index.json is valid JSON" \
   || fail "patterns/index.json valid" "parse error"
-assert_json "$TMP/patterns.json" '.patterns | length' '4' "manifest lists four starter patterns"
+assert_json "$TMP/patterns.json" '.patterns | length' '5' "manifest lists five starter patterns"
 
 CT_PJ=$(curl -s -o /dev/null -w "%{content_type}" "$BASE/.well-known/patterns/index.json")
 assert_contains "$CT_PJ" "application/json" "patterns/index.json served as application/json"
 
-for name in pr-explainer summary-roundup plan-spec-explainer session-explainer; do
+for name in pr-explainer summary-roundup plan-spec-explainer session-explainer review-page; do
   assert_json "$TMP/patterns.json" \
     "[.patterns[] | select(.name==\"$name\")] | length" '1' \
     "manifest includes $name"
@@ -564,6 +564,118 @@ assert_eq "$NS" "404" "nonexistent slug → 404"
 # Second user's list is empty
 curl -s "$BASE/api/drops" -H "Authorization: Bearer $TOKEN2" -o "$TMP/list2.json"
 assert_json "$TMP/list2.json" '.data | length' '0' "second agent's list is empty"
+
+# ---------------------------------------------------------------------------
+section "6b. live pages — answers"
+# ---------------------------------------------------------------------------
+AUTH=(-H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json")
+AUTH2=(-H "Authorization: Bearer $TOKEN2" -H "Content-Type: application/json")
+VIEWER=(-H "X-Htmlbin-Viewer: 1" -H "Content-Type: application/json")
+status() { curl -s -o "$TMP/out.json" -w "%{http_code}" "$@"; }
+code() { jq -r '.error.code // "none"' < "$TMP/out.json"; }
+
+curl -s "$BASE/page.js" | grep -q "htmlbin.respond" && ok "/page.js serves the helper" || fail "/page.js" "missing"
+
+S=$(status -X POST "$BASE/p/$SLUG/responses" "${VIEWER[@]}" -d '{"data":{"a":"b"}}')
+assert_eq "$S $(code)" "403 responses_disabled" "answers are off by default"
+S=$(status -X PATCH "$BASE/api/drops/$SLUG" "${AUTH[@]}" -d '{"responses_enabled":"yes"}')
+assert_eq "$S" "400" "responses_enabled must be a boolean"
+curl -s -X PATCH "$BASE/api/drops/$SLUG" "${AUTH[@]}" -d '{"responses_enabled":true}' -o "$TMP/live.json"
+assert_json "$TMP/live.json" '.responses_enabled' 'true' "PATCH turns answers on"
+assert_contains "$(curl -s "$BASE/p/$SLUG?v=1")" "answers you send on this page" "viewer says where answers go"
+
+S=$(status -X POST "$BASE/p/$SLUG/responses" "${VIEWER[@]}" -d '{"version":1,"data":{"verdict":"approve","score":4}}')
+assert_eq "$S" "201" "a visitor can answer without an account"
+S=$(status -X POST "$BASE/p/$SLUG/responses" -H "Content-Type: application/json" -d '{"data":{"a":"b"}}')
+assert_eq "$S" "403" "an answer from outside the viewer is refused"
+S=$(status -X POST "$BASE/p/$SLUG/responses" "${VIEWER[@]}" -d '{"data":{"a":{"nested":1}}}')
+assert_eq "$S $(code)" "400 invalid_arg" "nested values are refused"
+head -c 20000 /dev/zero | tr '\0' 'x' | jq -Rs '{data:{a:.}}' > "$TMP/big.json"
+S=$(status -X POST "$BASE/p/$SLUG/responses" "${VIEWER[@]}" -d @"$TMP/big.json")
+assert_eq "$S $(code)" "400 invalid_arg" "an oversized answer is refused"
+
+status "$BASE/api/drops/$SLUG/responses" "${AUTH[@]}" > /dev/null
+assert_json "$TMP/out.json" '.data | length' '1' "owner reads the answer"
+assert_json "$TMP/out.json" '.data[0] | "\(.version) \(.data.verdict) \(.data.score)"' '1 approve 4' "answer keeps its version and values"
+assert_json "$TMP/out.json" '.notice | contains("untrusted")' 'true' "answers are labelled untrusted"
+LAST=$(jq -r '.data[0].created_at' < "$TMP/out.json"); RID=$(jq -r '.data[0].id' < "$TMP/out.json")
+status "$BASE/api/drops/$SLUG/responses?since=$LAST" "${AUTH[@]}" > /dev/null
+assert_json "$TMP/out.json" '.data | length' '0' "since returns only newer answers"
+S=$(status "$BASE/api/drops/$SLUG/responses" "${AUTH2[@]}"); assert_eq "$S" "403" "other user can't read answers"
+S=$(status "$BASE/api/drops/$SLUG/responses"); assert_eq "$S" "401" "no auth can't read answers"
+S=$(status -X DELETE "$BASE/api/drops/$SLUG/responses/$RID" "${AUTH2[@]}"); assert_eq "$S" "403" "other user can't delete an answer"
+S=$(status -X DELETE "$BASE/api/drops/$SLUG/responses/$RID" "${AUTH[@]}"); assert_eq "$S" "204" "owner deletes an answer"
+
+LAST_S=""
+for _ in $(seq 31); do LAST_S=$(status -X POST "$BASE/p/$SLUG/responses" "${VIEWER[@]}" -d '{"data":{"a":"b"}}'); done
+assert_eq "$LAST_S $(code)" "429 rate_limited" "one visitor can't flood a page"
+
+# ---------------------------------------------------------------------------
+section "6c. live pages — outside data and keys"
+# ---------------------------------------------------------------------------
+# api.mock.test is answered in-process under the dev-mock sentinel.
+SRC="$BASE/api/drops/$SLUG/sources"
+put_source() { status -X PUT "$SRC/$1" "${AUTH[@]}" -d "$2"; }
+
+for u in http://api.mock.test/items https://127.0.0.1/ https://2130706433/ 'https://[::1]/' https://localhost/ \
+         https://db.internal/ https://user:pw@api.mock.test/ https://api.mock.test:8443/ https://x.workers.dev/; do
+  S=$(put_source bad "{\"mode\":\"feed\",\"url\":\"$u\"}")
+  assert_eq "$S" "400" "source URL refused: $u"
+done
+S=$(put_source bad '{"mode":"feed","url":"https://api.mock.test/items?api_key=abc"}'); assert_eq "$S" "400" "a key in the URL is refused"
+S=$(put_source bad '{"mode":"feed","url":"https://api.mock.test/items","interval_minutes":5}'); assert_eq "$S" "400" "feed interval has a floor"
+S=$(put_source bad '{"mode":"live","url":"https://api.mock.test/items","method":"POST"}'); assert_eq "$S" "400" "sources are GET only"
+
+S=$(put_source news '{"mode":"feed","url":"https://api.mock.test/items","fields":["items[].title"]}')
+assert_eq "$S" "200" "a feed can be added"
+assert_json "$TMP/out.json" '.data | tojson' '{"items":[{"title":"First"},{"title":"Second"}]}' "feed is fetched at once and keeps only listed fields"
+S=$(status "$BASE/p/$SLUG/data/news" "${VIEWER[@]}")
+assert_eq "$S $(jq -r '.data.items[1].title' < "$TMP/out.json")" "200 Second" "a visitor reads the stored copy"
+S=$(status "$BASE/p/$SLUG/data/news"); assert_eq "$S" "403" "data requests from outside the viewer are refused"
+S=$(status "$BASE/p/$SLUG/data/nope" "${VIEWER[@]}"); assert_eq "$S" "404" "unknown source → 404"
+for bad in redirect large text missing; do
+  put_source broken "{\"mode\":\"feed\",\"url\":\"https://api.mock.test/$bad\"}" > /dev/null
+  assert_json "$TMP/out.json" '(.data == null) and (.last_error | length > 0) and (.last_error | contains("http") | not)' 'true' "feed failure is reported: $bad"
+done
+
+S=$(status -X PUT "$BASE/api/secrets/MOCK_KEY" "${AUTH[@]}" -d '{"value":"mock-key-123","host":"api.mock.test","daily_limit":4}')
+assert_eq "$S" "200" "a key can be stored"
+status "$BASE/api/secrets" "${AUTH[@]}" > /dev/null
+assert_json "$TMP/out.json" '[.data[].name] | tojson' '["MOCK_KEY"]' "keys are listed by name"
+grep -q "mock-key-123" "$TMP/out.json" && fail "key secrecy" "value returned" || ok "a stored key is never returned"
+status "$BASE/api/secrets" "${AUTH2[@]}" > /dev/null
+assert_json "$TMP/out.json" '.data | length' '0' "other user can't see my keys"
+
+S=$(put_source k '{"mode":"live","url":"https://api.mock.test/items","auth":{"secret":"MOCK_KEY"}}'); assert_eq "$S" "400" "a keyed source must list its fields"
+S=$(put_source k '{"mode":"live","url":"https://example.com/items","auth":{"secret":"MOCK_KEY"},"fields":["a"]}'); assert_eq "$S" "400" "a key can't go to another host"
+S=$(put_source search '{"mode":"live","url":"https://api.mock.test/items?fixed=1","auth":{"secret":"MOCK_KEY"},"fields":["query","fixed","authorized"],"params":{"q":{"max_length":10}},"daily_limit":2}')
+assert_eq "$S" "200" "a live source can be added"
+LIVE=("${VIEWER[@]}" -H "X-Htmlbin-Active: 1")
+S=$(status "$BASE/p/$SLUG/data/search?q=hi" "${VIEWER[@]}"); assert_eq "$S $(code)" "403 needs_click" "a live call needs a click"
+S=$(status "$BASE/p/$SLUG/data/search?fixed=2" "${LIVE[@]}"); assert_eq "$S" "400" "a visitor can't change a fixed parameter"
+S=$(status "$BASE/p/$SLUG/data/search?q=12345678901" "${LIVE[@]}"); assert_eq "$S" "400" "parameter length is limited"
+S=$(status "$BASE/p/$SLUG/data/search?q=hi" "${LIVE[@]}")
+assert_eq "$S $(jq -c .data < "$TMP/out.json")" '200 {"query":"hi","fixed":"1","authorized":true}' "a live call sends the key and returns listed fields"
+status "$BASE/p/$SLUG/data/search?q=hi" "${LIVE[@]}" > /dev/null
+S=$(status "$BASE/p/$SLUG/data/search?q=hi" "${LIVE[@]}"); assert_eq "$S $(code)" "429 daily_quota_exceeded" "a source stops at its daily limit"
+
+put_source echo '{"mode":"feed","url":"https://api.mock.test/echo","auth":{"secret":"MOCK_KEY"},"fields":["sent"]}' > /dev/null
+assert_json "$TMP/out.json" '(.data == null) and (.last_error | contains("contained the key"))' 'true' "a reply that repeats the key is refused"
+put_source echo '{"mode":"feed","url":"https://api.mock.test/items","auth":{"secret":"MOCK_KEY"},"fields":["authorized"]}' > /dev/null
+assert_json "$TMP/out.json" '.data.authorized' 'true' "a feed can use a key"
+put_source echo '{"mode":"feed","url":"https://api.mock.test/items","auth":{"secret":"MOCK_KEY"},"fields":["authorized"]}' > /dev/null
+assert_json "$TMP/out.json" '.last_error | contains("daily limit")' 'true' "a key stops at its own daily limit"
+
+S=$(status "$SRC" "${AUTH2[@]}"); assert_eq "$S" "403" "other user can't read my sources"
+S=$(status -X PUT "$SRC/x" "${AUTH2[@]}" -d '{"mode":"feed","url":"https://api.mock.test/items"}'); assert_eq "$S" "403" "other user can't add a source"
+put_source s5 '{"mode":"feed","url":"https://api.mock.test/items"}' > /dev/null
+S=$(put_source s6 '{"mode":"feed","url":"https://api.mock.test/items"}'); assert_eq "$S $(code)" "429 quota_exceeded" "sources per drop are capped"
+S=$(status -X DELETE "$SRC/news" "${AUTH[@]}"); assert_eq "$S" "204" "a source can be removed"
+S=$(status -X DELETE "$BASE/api/secrets/MOCK_KEY" "${AUTH[@]}"); assert_eq "$S" "204" "a key can be removed"
+
+curl -s -X POST "$BASE/api/drops/$SLUG/passcode" "${AUTH[@]}" -d '{"passcode":"e2e-secret"}' > /dev/null
+S=$(status "$BASE/p/$SLUG/data/s5" "${VIEWER[@]}"); assert_eq "$S $(code)" "401 passcode_required" "a locked page's data is locked too"
+S=$(status "$BASE/p/$SLUG/data/s5" "${VIEWER[@]}" -b "$TMP/cookies"); assert_eq "$S" "200" "unlocking the page unlocks its data"
 
 # ---------------------------------------------------------------------------
 section "7. cleanup"

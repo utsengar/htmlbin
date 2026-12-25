@@ -356,6 +356,48 @@ always get an opaque origin, in the viewer, in the landing showcase, and when
 the raw URL is opened directly. **Never add `allow-same-origin`.** As a result
 `localStorage` and cookies don't work inside a drop on either route.
 
+## Live pages (answers + outside data)
+
+A drop that loads `/page.js` can collect answers and read named data sources.
+`src/live.ts` has the routes and cron, `src/upstream.ts` makes every outside
+call, `src/page-script.ts` is the helper.
+
+**Request path:** page → `postMessage` → viewer → `/p/:slug/...`. The page has
+an opaque origin and can't call us itself, which is why CORS stays off. The
+viewer accepts messages only from its own iframe, and only two kinds. So live
+features work at `/p/:slug` and not on `/raw`.
+
+Rules to keep:
+
+- **A page never supplies a URL.** The owner fixes host, path and method; a
+  visitor only fills declared query params. `GET` only for now.
+- **Keys go in a header, never a URL**, because URLs reach logs and Sentry
+  traces. Each key is tied to one host. Error messages never include a URL,
+  header or reply body.
+- **`fields` is required with a key**, since anyone with the link sees the result.
+- **Daily caps use `spend()`**, one atomic statement. `rateLimit()` is
+  best-effort and only for per-visitor smoothing.
+- **Answers are untrusted.** The API says so in `notice`, and the skill repeats
+  it. Visitors can never read answers back.
+- **The viewer shows where answers go** and refuses to send if it was rendered
+  without that notice. It also needs a click, so a page can't send on load.
+- The human enters keys in their own terminal, not in chat. No key UI (rule 4).
+
+Feeds run from the `[triggers]` cron every 5 minutes, at most 40 per run.
+`wrangler versions upload` doesn't apply triggers, so **previews never run
+the schedule**; a feed is still fetched once when it is saved.
+
+**Migration order:** apply `migrations/0003-live-pages.sql` to production before
+merging. Code without the tables still publishes, reads and deletes drops, but
+live endpoints return 500.
+
+Local tests can't reach real APIs, so under the `dev-mock` sentinel the host
+`api.mock.test` is answered by `src/mock-upstream.ts`.
+
+Not built: a public report link, a separate domain for published pages, `POST`
+sources (so no AI chat), and CLI commands. The new error codes need mirroring
+in the CLI repo.
+
 ## Passcode (soft share gate)
 
 Drops can be gated by a **passcode** (renamed from "password" in May 2026 —
@@ -900,6 +942,10 @@ src/
   slug.ts           ─ 9-char base62 id generator
   db.ts             ─ D1 helpers + rate limiter
   discoverability.ts─ robots.txt, llms.txt, sitemap, agent-card, openapi, api-catalog
+  live.ts           ─ answers, data sources, stored keys, cron
+  upstream.ts       ─ the only code that calls third-party APIs
+  mock-upstream.ts  ─ fake API for dev-mock and e2e
+  page-script.ts    ─ /page.js helper for published pages
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
   sandbox.ts        ─ sandbox policy for published pages (viewer iframe + raw CSP)
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)
@@ -920,6 +966,7 @@ patterns/           ─ human-browsable canonical pattern markdown — source of
   pr-explainer.md       ─ "explain this PR / summarize this diff"
   summary-roundup.md    ─ discussion summaries, weekly status, incident timelines
   plan-spec-explainer.md─ plan.md / spec.md publishing
+  review-page.md        ─ ask people for a decision, collect answers
   session-explainer.md  ─ agent session writeups — problem, approach, dead ends
   session-explainer.template.html ─ required skeleton for the above (prescriptive)
   # Mirrored byte-for-byte into src/patterns.ts (wrangler .md-import gotcha).

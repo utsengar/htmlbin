@@ -154,7 +154,7 @@ The landing page also sets a `Link:` HTTP header advertising all of the above.
 
 | Method | Path | Notes |
 |---|---|---|
-| `POST`   | `/api/drops` | `{title, description?, html, passcode?, context?, metadata?}` — creates v1 |
+| `POST`   | `/api/drops` | `{title, description?, html, passcode?, context?, metadata?, responses_enabled?}` — creates v1 |
 | `GET`    | `/api/drops` | List your drops. Filter with repeated `metadata.<key>=<value>` (AND across pairs) |
 | `GET`    | `/api/drops/:slug` | Drop metadata |
 | `PUT`    | `/api/drops/:slug` | Mints a new version (slug + URL preserved). May also update `title`/`description`/`metadata` |
@@ -163,6 +163,11 @@ The landing page also sets a `Link:` HTTP header advertising all of the above.
 | `GET`    | `/api/drops/:slug/v/:n` | Specific version metadata + context |
 | `DELETE` | `/api/drops/:slug` | Deletes all versions |
 | `POST`   | `/api/drops/:slug/passcode` | Soft share gate; empty string removes it |
+| `GET`    | `/api/drops/:slug/responses` | Answers visitors sent. `?since=<created_at>` for new ones. `DELETE` clears them, or one with `/:id` |
+| `GET`    | `/api/drops/:slug/sources` | The page's outside data sources |
+| `PUT` / `DELETE` | `/api/drops/:slug/sources/:name` | Add, replace or remove a source |
+| `GET`    | `/api/secrets` | Stored key names and hosts, never values |
+| `PUT` / `DELETE` | `/api/secrets/:name` | Store or remove a key, `{value, host, daily_limit?}` |
 | `GET`    | `/api/tokens` | List your active tokens (across machines) |
 | `DELETE` | `/api/tokens/:id` | Revoke a token by short id |
 
@@ -173,6 +178,20 @@ The landing page also sets a `Link:` HTTP header advertising all of the above.
 | `GET` | `/p/:id` | Viewer (with passcode gate when locked) |
 | `GET` | `/p/:id?v=N` | Pinned to a specific version |
 | `GET` | `/p/:id/raw` | Raw HTML, edge-cached for unlocked drops |
+
+## Live pages
+
+A page that loads `<script src="/page.js"></script>` can do two more things:
+
+- **Collect answers.** Publish with `responses_enabled: true` and mark a form
+  with `data-htmlbin-respond`. The agent reads the answers from the API.
+- **Read outside data.** A *feed* is fetched on a schedule and visitors read
+  the stored copy. A *live* source is called on a visitor's click, up to a
+  daily cap. The page never sees the URL or the key.
+
+Usage is in [the skill](./skills/htmlbin/SKILL.md). The code is in
+`src/live.ts` and `src/upstream.ts`. Existing databases need
+`npm run db:migrate:remote` before this version is deployed.
 
 ## Versioning
 
@@ -220,8 +239,12 @@ works.
 - 500 writes / day / token
 - 500 drops / account
 - 10-minute TTL on verification codes
+- 1,000 answers / drop, 16 KB each, kept 90 days
+- 5 sources / drop, 20 feeds / account, 15-minute minimum interval
+- 1,000 live calls / day / source at most (default 100)
+- 20 stored keys / account, 5,000 calls / day / key at most (default 500)
 
-Adjust in `src/drops.ts` and `src/auth.ts`.
+Adjust in `src/drops.ts`, `src/auth.ts` and `src/live.ts`.
 
 ## Project layout
 
@@ -230,6 +253,9 @@ src/
   index.ts          ─ Hono app: routes + chrome
   auth.ts           ─ device-code flow + Bearer middleware
   drops.ts          ─ /api/drops CRUD with versioning
+  live.ts           ─ answers, data sources, stored keys, cron
+  upstream.ts       ─ the only code that calls third-party APIs
+  page-script.ts    ─ /page.js helper for published pages
   onboard.ts        ─ /api/onboard JSON descriptor + markdown walkthrough
   skill.ts          ─ /.well-known/agent-skills/* (RFC v0.2.0)
   crypto.ts         ─ Web Crypto wrappers (PBKDF2, HMAC)
@@ -271,6 +297,11 @@ DB table, URL path, and user-facing copy all align: **drops**.
   share gate, not encryption — the underlying HTML is unencrypted in KV.
 - Iframe sandbox + CSP `frame-ancestors 'self'` on `/p/:id/raw` to
   prevent UI redress / clickjacking from external sites.
+- Stored API keys are AES-GCM encrypted under a key derived from
+  `TOKEN_PEPPER`, tied to one host, and never returned. Rotating the pepper
+  makes them unreadable.
+- Outside calls are HTTPS `GET` to a fixed public host, with no redirects, an
+  8-second timeout, a size cap and atomic daily caps.
 - Rate limiting is single-region D1 (best-effort). For higher-traffic
   deployments, swap in
   [Cloudflare Rate Limiting](https://developers.cloudflare.com/waf/rate-limiting-rules/).
