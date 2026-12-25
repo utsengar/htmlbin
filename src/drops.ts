@@ -19,6 +19,8 @@ const MAX_CONTEXT_BYTES = 64 * 1024; // 64 KB
 const MAX_DROPS_PER_USER = 500;
 const MAX_VERSIONS_PER_DROP = 200;
 const MAX_DAILY_WRITES = 500;
+// The runtime lets one request hold 6 storage connections; more just queue.
+const KV_DELETE_CONCURRENCY = 6;
 
 // Drop-level tag bag. Same key/value shape we filter on via
 // GET /api/drops?metadata.k=v, so the key regex is also the filter-key
@@ -661,16 +663,23 @@ apiRoutes.delete("/drops/:slug", async (c) => {
   if (drop.user_id !== user.id)
     return apiError(c, "forbidden", "This drop belongs to another user.", 403);
 
-  for (let v = 1; v <= drop.latest_version; v++) {
-    await c.env.DROPS_KV.delete(`html:${slug}:v${v}`);
-  }
-  await c.env.DB.batch([
-    c.env.DB.prepare(`DELETE FROM versions WHERE slug = ?`).bind(slug),
-    c.env.DB.prepare(`DELETE FROM drops WHERE slug = ? AND user_id = ?`).bind(
-      slug,
-      user.id
-    ),
-  ]);
+  // Bodies first, rows last. The row is the only record that bodies exist,
+  // so if a delete fails the owner still has a drop to retry against, and a
+  // 204 always means every body is gone. waitUntil lets the work finish if
+  // the client disconnects; allSettled because `await work` already reports
+  // the error.
+  const work = (async () => {
+    await deleteBodies(c.env.DROPS_KV, slug, drop.latest_version);
+    await c.env.DB.batch([
+      c.env.DB.prepare(`DELETE FROM versions WHERE slug = ?`).bind(slug),
+      c.env.DB.prepare(`DELETE FROM drops WHERE slug = ? AND user_id = ?`).bind(
+        slug,
+        user.id
+      ),
+    ]);
+  })();
+  c.executionCtx.waitUntil(Promise.allSettled([work]));
+  await work;
 
   return new Response(null, { status: 204 });
 });
@@ -727,6 +736,25 @@ apiRoutes.post("/drops/:slug/passcode", async (c) => {
 // ───────────────────────────────────────────────────────────────────────
 // Helpers
 // ───────────────────────────────────────────────────────────────────────
+
+// Delete the KV bodies for v1..latest, a few at a time. Waits for every lane
+// to stop before throwing, so nothing is still running when the caller sees
+// the error.
+async function deleteBodies(
+  kv: KVNamespace,
+  slug: string,
+  latest: number
+): Promise<void> {
+  let next = 1;
+  const lane = async () => {
+    while (next <= latest) await kv.delete(`html:${slug}:v${next++}`);
+  };
+  const lanes = await Promise.allSettled(
+    Array.from({ length: KV_DELETE_CONCURRENCY }, lane)
+  );
+  const failed = lanes.find((l) => l.status === "rejected");
+  if (failed) throw failed.reason;
+}
 
 // Defensive runtime check at JSON-body boundaries: JSON.parse will happily
 // produce arrays / objects / numbers where the TS annotation says
