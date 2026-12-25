@@ -239,8 +239,7 @@ ${
 <iframe class="canvas"
         src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
         title="${title}"
-        sandbox="allow-scripts allow-forms allow-modals allow-downloads"
-        loading="lazy"></iframe>
+        sandbox="allow-scripts allow-forms allow-modals allow-downloads"></iframe>
 ${
   contextText
     ? /* html */ `<div class="ctx-panel" id="ctxPanel">
