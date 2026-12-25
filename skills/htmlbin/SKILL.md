@@ -335,8 +335,7 @@ curl -s -X POST "https://htmlbin.dev/api/drops/<slug>/passcode" \
 ```
 
 Pass `"passcode": ""` to remove. Returns the full updated Drop. The
-passcode is a soft share gate — readers without it see a "locked" page —
-not encryption.
+passcode is a soft share gate, not encryption.
 
 ### Delete a single version
 

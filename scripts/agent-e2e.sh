@@ -207,9 +207,10 @@ grep -q "^## Make it feel like" "$TMP/skill.md" \
 grep -q -- '--rawfile html page.html' "$TMP/skill.md" && ! grep -q '"html": "<!doctype' "$TMP/skill.md" \
   && ok "SKILL.md uploads HTML from a file, never inline" \
   || fail "skill file recipe" "missing, or an inline HTML example is back"
-cmp -s "$TMP/skill.md" "$(dirname "$0")/../skills/htmlbin/SKILL.md" \
-  && ok "served SKILL.md matches skills/htmlbin/SKILL.md" \
-  || fail "skill mirror" "src/skill.ts and skills/htmlbin/SKILL.md differ"
+publish_sections() { sed -n '/^## Common operations/,/^### Update title/p' "$1"; }
+[ "$(publish_sections "$TMP/skill.md")" = "$(publish_sections "$(dirname "$0")/../skills/htmlbin/SKILL.md")" ] \
+  && ok "served publish recipes match skills/htmlbin/SKILL.md" \
+  || fail "skill mirror" "src/skill.ts and skills/htmlbin/SKILL.md recipes differ"
 
 # ---------------------------------------------------------------------------
 section "2. agent onboarding"

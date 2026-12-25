@@ -161,8 +161,7 @@ Walkthrough:
    curl -s -X POST https://htmlbin.dev/api/auth/start | jq
    \`\`\`
 
-   Returns \`code\` (e.g. \`ABCD-EFGH\`), \`verification_url\` (e.g.
-   \`https://htmlbin.dev/verify?code=ABCD-EFGH\`), \`poll_token\`,
+   Returns \`code\` (e.g. \`ABCD-EFGH\`), \`verification_url\`, \`poll_token\`,
    \`expires_in\` (seconds), and \`poll_interval\` (seconds).
 
 2. Print the verification URL **and the code**, so the human can open it
@@ -195,7 +194,7 @@ Walkthrough:
 **Linking a second machine to the same identity:** open \`/verify\` on the
 new machine and sign in with the same GitHub account. We bind one htmlbin
 account per GitHub identity, so the new device's token attaches to the
-same \`user_id\` automatically. One human, many agents, shared drops.
+same \`user_id\` automatically.
 
 ## Common operations
 
@@ -283,7 +282,7 @@ curl -s -X PATCH "https://htmlbin.dev/api/drops/<slug>" \\
 
 PATCH never mints a new version. Including \`html\` in the body returns
 \`400 metadata_only_on_patch\` — use PUT instead. \`metadata\` (see below)
-can also be updated here.
+can be updated here too.
 
 CLI equivalents:
 
@@ -330,13 +329,6 @@ Query params: \`page\` (default 1), \`pageSize\` (default 50, max 200),
 CLI: \`htmlbin list --metadata repo=u/r --metadata pr=42\` (repeatable;
 AND across pairs). \`--limit <n>\` caps the row count.
 
-### Look up one drop
-
-\`\`\`bash
-curl -s -H "Authorization: Bearer $(cat .htmlbin/token)" \\
-  https://htmlbin.dev/api/drops/<slug> | jq
-\`\`\`
-
 ### Set or change a passcode
 
 \`\`\`bash
@@ -358,8 +350,7 @@ curl -s -X DELETE "https://htmlbin.dev/api/drops/<slug>/v/<n>" \\
 \`\`\`
 
 Refused with \`409 last_version_cannot_be_deleted\` for the only remaining
-version — a drop must always keep at least one body. Returns the full
-updated Drop (with possibly-recomputed \`latest_version\`).
+version. Returns the full updated Drop.
 
 ### Delete the whole drop
 
@@ -382,14 +373,10 @@ Returns \`user_id\`, \`created_at\`, \`drop_count\`, and the calling token's
 
 ## Optional request fields
 
-- \`title\` (string, ≤200 chars) — human label, shown in viewer chrome and
-  on the per-drop OG card
+- \`title\` (string, ≤200 chars) — human label, shown in viewer chrome and on the per-drop OG card
 - \`description\` (string, ≤500 chars) — subtitle in viewer chrome
 - \`passcode\` (string, ≥4 chars) — soft share gate, shown on \`/p/<slug>\` before the body
-- \`context\` (string, ≤64 KB) — the reasoning trace, prompt, or thinking
-  that produced this version. **Opt-in only**: include only after the
-  human has explicitly agreed, since it can include prompt content from
-  the conversation.
+- \`context\` (string, ≤64 KB) — the reasoning trace, prompt, or thinking that produced this version. **Opt-in only**: include only after the human has explicitly agreed, since it can include prompt content from the conversation.
 - \`metadata\` (object, ≤10 keys, string→string) — owner-side tag bag.
   Free-form: tag drops with whatever lets you find them again later.
   Filterable on the list endpoint, not exposed on the public viewer.
@@ -460,14 +447,13 @@ usually don't race.
 
 Metadata replace semantics on PUT/PATCH: omit the field to leave it
 untouched, send \`{}\` to clear it, send \`{k:v}\` to overwrite the whole
-map. Limits: ≤10 keys, ≤64 chars per key (alphanumerics, \`_\`, \`.\`, \`-\`;
-no leading or trailing punctuation), ≤256 chars per value. Values must
-be strings — stringify numbers and booleans agent-side.
+map. Limits: ≤10 keys, ≤64 chars per key (alphanumerics, \`_\`, \`.\`,
+\`-\`; no leading or trailing punctuation), ≤256 chars per value. Values
+must be strings — stringify numbers and booleans agent-side.
 
 ## Rate limiting
 
-429 responses carry a \`Retry-After\` header and \`details.retry_after_seconds\`.
-Codes:
+429 responses carry a \`Retry-After\` header and \`details.retry_after_seconds\`. Codes:
 
 - \`rate_limited\` — 60 writes/min/token
 - \`daily_quota_exceeded\` — 500 writes/day/token
@@ -600,14 +586,9 @@ brand_sensing: true
 
 ## What htmlbin won't do (don't suggest these)
 
-- **No login UI, no signup, no email, no dashboard.** The device-code
-  flow is the entire human-facing surface. Don't tell the user to "go
-  to your dashboard" or "sign in" — there is none.
-- **No build pipeline, no SSR, no backend.** HTML uploads exactly as
-  posted. Inline \`<script>\` runs client-side; that's the limit.
-- **No file types other than HTML.** No raw JS endpoints, no image
-  hosting, no JSON serving. The viewer iframes the HTML; everything
-  the page needs must be inline or remote.
+- **No login UI, no signup, no email, no dashboard.** The device-code flow is the entire human-facing surface. Don't tell the user to "go to your dashboard" or "sign in" — there is none.
+- **No build pipeline, no SSR, no backend.** HTML uploads exactly as posted. Inline \`<script>\` runs client-side; that's the limit.
+- **No file types other than HTML.** No raw JS endpoints, no image hosting, no JSON serving.
 
 ## Recommended workflow when invoked
 
@@ -616,8 +597,7 @@ brand_sensing: true
 3. Fetch \`/api/onboard\` once to confirm endpoint shapes for this session.
 4. **If generating new HTML:** pick a pattern (see "Patterns — local first, official as fallback") for structure; apply brand sensing (see "Make it feel like the user's own") for look. Both are floors, not ceilings — the human's prompt wins. Render within the quality floor.
 5. Execute the requested operation (publish / update / list / etc.).
-6. Surface the resulting URL (\`https://htmlbin.dev/p/<slug>\`) to the user
-   as the primary artifact.
+6. Surface the resulting URL (\`https://htmlbin.dev/p/<slug>\`) to the user as the primary artifact.
 `;
 
 const SKILL_DESCRIPTION =

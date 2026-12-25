@@ -16,12 +16,6 @@
 // openapi.json, SKILL.md, llms.txt) must align with what this returns —
 // don't introduce divergent claims about request/response shapes elsewhere.
 
-// The curl half of the from-file recipes. Reads the JSON body on stdin, so the
-// page is never a shell argument (those cap out around 128 KB on Linux).
-function upload(method: "POST" | "PUT", url: string): string {
-  return `curl -sS -X ${method} "${url}" -H "Authorization: Bearer $(cat .htmlbin/token)" -H "Content-Type: application/json" --data-binary @-`;
-}
-
 export function buildOnboardJson(publicUrl: string): object {
   return {
     schema_version: "1",
@@ -398,6 +392,12 @@ export function buildOnboardJson(publicUrl: string): object {
       "If the human's agent sandbox blocks new domains, allow htmlbin.dev once before running this flow.",
     ],
   };
+}
+
+// The curl half of the from-file recipes. Reads the JSON body on stdin, so the
+// page is never a shell argument (those cap out around 128 KB on Linux).
+function upload(method: "POST" | "PUT", url: string): string {
+  return `curl -sS -X ${method} "${url}" -H "Authorization: Bearer $(cat .htmlbin/token)" -H "Content-Type: application/json" --data-binary @-`;
 }
 
 export function buildOnboardText(publicUrl: string): string {
