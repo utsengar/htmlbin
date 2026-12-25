@@ -343,6 +343,10 @@ assert_contains "$RAW" "name=\"viewport\"" "raw HTML gets a viewport meta inject
 RC=$(curl -s -o /dev/null -w "%{content_type}" "$BASE/p/$SLUG/raw")
 assert_contains "$RC" "text/html" "raw is served as text/html"
 
+INLINE_CSS=$(curl -s "$BASE/verify" | tr '\n' ' ' | sed 's/.*<style> *@font-face/@font-face/; s/<\/style>.*//')
+assert_contains "$INLINE_CSS" 'content: "— "' "inlined CSS keeps strings as written"
+assert_eq "$(printf '%s' "$INLINE_CSS" | grep -c '/\*')" "0" "inlined CSS carries no comments"
+
 curl -s "$BASE/api/drops/$SLUG" -H "Authorization: Bearer $TOKEN" -o "$TMP/meta.json"
 assert_json "$TMP/meta.json" '.slug' "$SLUG" "GET /api/drops/:slug returns own metadata"
 assert_json "$TMP/meta.json" '.locked' 'false' "fresh drop is not locked"

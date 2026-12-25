@@ -121,6 +121,10 @@ CSS edit, so the edge cache busts on deploy without a manual version
 change. Per-page overrides should stay tiny. Don't hard-code
 `/style.css` in new views; import the constant.
 
+Pages inline the stylesheet through `STYLE_INLINE`, which strips comments
+and collapses whitespace (`compactCss()`), so comment freely in
+`styles.ts`. `/style.css` still serves the commented source.
+
 **Landing content lives in `src/views/landing.ts`:**
 
 - `EXAMPLES` — the hand-curated "a few pages people have published" list.
