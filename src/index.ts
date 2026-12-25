@@ -32,8 +32,7 @@ import {
 import {
   bumpViewCount,
   getDrop,
-  getDropWithAuthor,
-  listVersions,
+  getDropForView,
 } from "./db";
 import { isValidSlug } from "./slug";
 import { apiError } from "./errors";
@@ -585,40 +584,46 @@ app.get("/verify", (c) => {
 app.route("/", githubOAuthRoutes);
 
 // ----- Public prototype viewer ------------------------------------------
+//
+// Latest version last seen per slug in this isolate. Only ever a hint about
+// which body to start reading: whether a drop exists, is locked, and which
+// version is current is decided by the D1 read on every request.
+const latestSeen = new Map<string, number>();
+const LATEST_SEEN_MAX = 1000;
+
+function rememberLatest(slug: string, version: number): void {
+  latestSeen.delete(slug);
+  latestSeen.set(slug, version);
+  if (latestSeen.size > LATEST_SEEN_MAX)
+    latestSeen.delete(latestSeen.keys().next().value!);
+}
+
 app.on(["GET", "HEAD"], "/p/:slug", async (c) => {
   const slug = c.req.param("slug");
   if (!isValidSlug(slug)) return c.notFound();
 
-  const drop = await getDropWithAuthor(c.env.DB, slug);
-  if (!drop) return c.notFound();
-
-  const locked = !!drop.password_hash;
-  let unlocked = !locked;
-  if (locked) {
-    const cookie = getCookie(c.req.header("Cookie") ?? "", `wu_${slug}`);
-    if (cookie) {
-      unlocked = await verifyUnlockToken(cookie, slug, c.env.TOKEN_PEPPER);
-    }
-  }
+  const cookie = getCookie(c.req.header("Cookie") ?? "", `wu_${slug}`);
+  const cookieOk =
+    !!cookie && (await verifyUnlockToken(cookie, slug, c.env.TOKEN_PEPPER));
 
   // Optional ?v=N pins to a specific version; default = latest.
-  const versionParam = c.req.query("v");
-  let viewVersion = drop.latest_version;
-  if (versionParam) {
-    const n = parseInt(versionParam, 10);
-    if (
-      Number.isFinite(n) &&
-      n >= 1 &&
-      n <= drop.latest_version
-    ) {
-      viewVersion = n;
-    }
-  }
+  const requested = parseInt(c.req.query("v") ?? "", 10);
+  const found = await getDropForView(
+    c.env.DB,
+    slug,
+    Number.isFinite(requested) ? requested : null,
+    cookieOk
+  );
+  if (!found) return c.notFound();
+  const { drop, versions } = found;
+  rememberLatest(slug, drop.latest_version);
 
-  // The passcode gate shows no version info, so skip the query for it.
-  const versions = unlocked
-    ? await listVersions(c.env.DB, slug, viewVersion)
-    : [];
+  const locked = !!drop.password_hash;
+  const unlocked = !locked || cookieOk;
+  const viewVersion =
+    requested >= 1 && requested <= drop.latest_version
+      ? requested
+      : drop.latest_version;
 
   c.executionCtx.waitUntil(bumpViewCount(c.env.DB, slug));
 
@@ -698,8 +703,22 @@ app.on(["GET", "HEAD"], "/p/:slug/raw", async (c) => {
   const slug = c.req.param("slug");
   if (!isValidSlug(slug)) return c.notFound();
 
+  // Read the body alongside the D1 check when we have a good idea which
+  // version it is. The bytes are used only if D1 agrees below.
+  const requested = parseInt(c.req.query("v") ?? "", 10);
+  const seen = latestSeen.get(slug);
+  const guess =
+    seen && requested >= 1 && requested <= seen ? requested : seen;
+  const early = guess
+    ? c.env.DROPS_KV.get(`html:${slug}:v${guess}`).catch(() => null)
+    : null;
+
   const drop = await getDrop(c.env.DB, slug);
-  if (!drop) return c.notFound();
+  if (!drop) {
+    latestSeen.delete(slug);
+    return c.notFound();
+  }
+  rememberLatest(slug, drop.latest_version);
 
   if (drop.password_hash) {
     const cookie = getCookie(c.req.header("Cookie") ?? "", `wu_${slug}`);
@@ -713,14 +732,14 @@ app.on(["GET", "HEAD"], "/p/:slug/raw", async (c) => {
   }
 
   // ?v=N selects a specific version; default = latest.
-  let v = drop.latest_version;
-  const vp = c.req.query("v");
-  if (vp) {
-    const n = parseInt(vp, 10);
-    if (Number.isFinite(n) && n >= 1 && n <= drop.latest_version) v = n;
-  }
+  const v =
+    requested >= 1 && requested <= drop.latest_version
+      ? requested
+      : drop.latest_version;
 
-  const html = await c.env.DROPS_KV.get(`html:${slug}:v${v}`);
+  const html =
+    (v === guess && (await early)) ||
+    (await c.env.DROPS_KV.get(`html:${slug}:v${v}`));
   if (!html) return c.notFound();
 
   // Defensive mobile safety net — prevents horizontal scroll on /p/<slug>
