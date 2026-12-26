@@ -35,9 +35,12 @@ if (!existsSync(WRANGLER_ENTRY)) {
 const CACHE_TTL_MS = 30_000;
 const cache = new Map();
 
-function runQuery(sql) {
-  const flat = sql.replace(/\s+/g, " ").trim();
-  const cached = cache.get(flat);
+// Runs all statements in one wrangler process and returns one row array per
+// statement, in order. Each wrangler start costs ~0.6s of CPU and ~230 MB, so
+// batch everything a view needs into a single call.
+function runQueries(statements) {
+  const sql = statements.map((q) => q.replace(/\s+/g, " ").trim()).join("; ");
+  const cached = cache.get(sql);
   if (cached && cached.expires > Date.now()) return cached.results;
   let out;
   try {
@@ -45,23 +48,33 @@ function runQuery(sql) {
       process.execPath,
       [
         WRANGLER_ENTRY, "d1", "execute", "htmlbin-db",
-        ENV_FLAG, "--json", "--command", flat,
+        ENV_FLAG, "--json", "--command", sql,
       ],
-      { stdio: ["ignore", "pipe", "pipe"], cwd: REPO_ROOT },
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        cwd: REPO_ROOT,
+        maxBuffer: 64 * 1024 * 1024,
+      },
     ).toString();
   } catch (e) {
     const msg = e.stderr?.toString() || e.message || "unknown";
     throw new Error(`wrangler failed: ${msg.slice(0, 800)}`);
   }
   const match = out.match(/\[\s*\{/);
-  if (!match) {
-    if (out.match(/\[\s*\]/)) return [];
-    throw new Error(`unexpected wrangler output:\n${out.slice(0, 400)}`);
-  }
-  const results = JSON.parse(out.slice(match.index))[0]?.results ?? [];
-  cache.set(flat, { results, expires: Date.now() + CACHE_TTL_MS });
+  if (!match) throw new Error(`unexpected wrangler output:\n${out.slice(0, 400)}`);
+  const parsed = JSON.parse(out.slice(match.index));
+  if (parsed.length !== statements.length)
+    throw new Error(`expected ${statements.length} result sets, got ${parsed.length}`);
+  const results = parsed.map((r) => r.results ?? []);
+  const now = Date.now();
+  for (const [key, entry] of cache) if (entry.expires <= now) cache.delete(key);
+  cache.set(sql, { results, expires: now + CACHE_TTL_MS });
   return results;
 }
+
+// Time cutoffs go into the SQL text, which is the cache key. Rounding "now"
+// lets repeat views share a key; with raw milliseconds they never would.
+const queryNow = () => Math.floor(Date.now() / CACHE_TTL_MS) * CACHE_TTL_MS;
 
 // ── inputs ─────────────────────────────────────────────────────────
 // Strict whitelists. wrangler d1 execute --command does not accept bind
@@ -115,47 +128,121 @@ function expectedBuckets(w, count, now) {
 
 // ── query builders ─────────────────────────────────────────────────
 function overviewData(win, buckets) {
-  const now = Date.now();
+  const now = queryNow();
   const t24 = now - DAY_MS;
   const t7d = now - 7 * DAY_MS;
+  const tsCutoff = bucketCutoffMs(win, buckets + 1, now);
+  const fmt = bucketFormat(win);
 
-  const drops = runQuery(`
+  const [
+    dropsRows,
+    usersRows,
+    tokensRows,
+    verifyRows,
+    dropsTs,
+    usersTs,
+    topDrops,
+    latestDrops,
+    topUsers,
+    burst,
+    zero,
+    rateLimit,
+    storage,
+    editSpam,
+    lock,
+  ] = runQueries([
+    `
     SELECT COUNT(*) AS total,
            SUM(CASE WHEN created_at >= ${t24} THEN 1 ELSE 0 END) AS d24h,
            SUM(CASE WHEN created_at >= ${t7d} THEN 1 ELSE 0 END) AS d7d
     FROM drops
-  `)[0] ?? { total: 0, d24h: 0, d7d: 0 };
-
-  const users = runQuery(`
+  `,
+    `
     SELECT COUNT(*) AS total,
            SUM(CASE WHEN created_at >= ${t24} THEN 1 ELSE 0 END) AS d24h,
            SUM(CASE WHEN created_at >= ${t7d} THEN 1 ELSE 0 END) AS d7d
     FROM users
-  `)[0] ?? { total: 0, d24h: 0, d7d: 0 };
-
-  const tokens = runQuery(`
+  `,
+    `
     SELECT COUNT(DISTINCT user_id) AS active_7d
     FROM tokens
     WHERE last_used_at >= ${t7d} AND revoked_at IS NULL
-  `)[0] ?? { active_7d: 0 };
-
-  const verify = runQuery(`
+  `,
+    `
     SELECT COUNT(*) AS started,
            SUM(CASE WHEN status IN ('verified','claimed') THEN 1 ELSE 0 END) AS completed
     FROM verifications
     WHERE created_at >= ${t24}
-  `)[0] ?? { started: 0, completed: 0 };
-
-  const tsCutoff = bucketCutoffMs(win, buckets + 1, now);
-  const fmt = bucketFormat(win);
-  const dropsTs = runQuery(`
+  `,
+    `
     SELECT strftime('${fmt}', created_at/1000, 'unixepoch') AS bucket, COUNT(*) AS n
     FROM drops WHERE created_at >= ${tsCutoff} GROUP BY bucket
-  `);
-  const usersTs = runQuery(`
+  `,
+    `
     SELECT strftime('${fmt}', created_at/1000, 'unixepoch') AS bucket, COUNT(*) AS n
     FROM users WHERE created_at >= ${tsCutoff} GROUP BY bucket
-  `);
+  `,
+    `
+    SELECT d.slug, d.title, d.view_count, d.user_id, u.github_login
+    FROM drops d LEFT JOIN users u ON u.id = d.user_id
+    ORDER BY d.view_count DESC LIMIT 20
+  `,
+    `
+    SELECT d.slug, d.title, d.created_at, d.view_count, d.latest_version,
+           d.user_id, u.github_login
+    FROM drops d LEFT JOIN users u ON u.id = d.user_id
+    ORDER BY d.created_at DESC LIMIT 20
+  `,
+    `
+    SELECT u.id, u.github_login, u.created_at,
+           COUNT(d.slug) AS drops,
+           COALESCE(SUM(d.view_count), 0) AS views
+    FROM users u JOIN drops d ON d.user_id = u.id
+    GROUP BY u.id ORDER BY drops DESC LIMIT 20
+  `,
+    `
+    SELECT d.user_id, COUNT(*) AS n, u.github_login
+    FROM drops d LEFT JOIN users u ON u.id = d.user_id
+    WHERE d.created_at >= ${t24}
+    GROUP BY d.user_id HAVING COUNT(*) >= 20 ORDER BY n DESC
+  `,
+    `
+    SELECT d.user_id, COUNT(*) AS n, u.github_login
+    FROM drops d LEFT JOIN users u ON u.id = d.user_id
+    WHERE d.view_count = 0 AND d.created_at < ${t24}
+    GROUP BY d.user_id HAVING COUNT(*) >= 5 ORDER BY n DESC LIMIT 5
+  `,
+    `
+    SELECT bucket, count AS c, window_start
+    FROM rate_limits
+    WHERE window_start >= ${t24} AND count >= 60
+    ORDER BY count DESC LIMIT 5
+  `,
+    `
+    SELECT d.user_id, SUM(v.size_bytes) AS bytes, COUNT(DISTINCT d.slug) AS drops, u.github_login
+    FROM versions v JOIN drops d ON d.slug = v.slug
+    LEFT JOIN users u ON u.id = d.user_id
+    GROUP BY d.user_id ORDER BY bytes DESC LIMIT 5
+  `,
+    `
+    SELECT slug, latest_version FROM drops
+    WHERE latest_version >= 100 ORDER BY latest_version DESC LIMIT 5
+  `,
+    `
+    SELECT d.user_id, COUNT(*) AS n,
+           SUM(CASE WHEN password_hash IS NOT NULL THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS r,
+           u.github_login
+    FROM drops d LEFT JOIN users u ON u.id = d.user_id
+    GROUP BY d.user_id HAVING COUNT(*) >= 5 AND r >= 0.8
+    ORDER BY r DESC LIMIT 5
+  `,
+  ]);
+
+  const drops = dropsRows[0] ?? { total: 0, d24h: 0, d7d: 0 };
+  const users = usersRows[0] ?? { total: 0, d24h: 0, d7d: 0 };
+  const tokens = tokensRows[0] ?? { active_7d: 0 };
+  const verify = verifyRows[0] ?? { started: 0, completed: 0 };
+
   const labels = expectedBuckets(win, buckets, now);
   const dropsMap = new Map(dropsTs.map((r) => [r.bucket, r.n]));
   const usersMap = new Map(usersTs.map((r) => [r.bucket, r.n]));
@@ -165,67 +252,9 @@ function overviewData(win, buckets) {
     users: Number(usersMap.get(l) ?? 0),
   }));
 
-  const topDrops = runQuery(`
-    SELECT d.slug, d.title, d.view_count, d.user_id, u.github_login
-    FROM drops d LEFT JOIN users u ON u.id = d.user_id
-    ORDER BY d.view_count DESC LIMIT 20
-  `);
-
-  const latestDrops = runQuery(`
-    SELECT d.slug, d.title, d.created_at, d.view_count, d.latest_version,
-           d.user_id, u.github_login
-    FROM drops d LEFT JOIN users u ON u.id = d.user_id
-    ORDER BY d.created_at DESC LIMIT 20
-  `);
-
-  const topUsers = runQuery(`
-    SELECT u.id, u.github_login, u.created_at,
-           COUNT(d.slug) AS drops,
-           COALESCE(SUM(d.view_count), 0) AS views
-    FROM users u JOIN drops d ON d.user_id = u.id
-    GROUP BY u.id ORDER BY drops DESC LIMIT 20
-  `);
-
-  const burst = runQuery(`
-    SELECT d.user_id, COUNT(*) AS n, u.github_login
-    FROM drops d LEFT JOIN users u ON u.id = d.user_id
-    WHERE d.created_at >= ${t24}
-    GROUP BY d.user_id HAVING COUNT(*) >= 20 ORDER BY n DESC
-  `);
-  const zero = runQuery(`
-    SELECT d.user_id, COUNT(*) AS n, u.github_login
-    FROM drops d LEFT JOIN users u ON u.id = d.user_id
-    WHERE d.view_count = 0 AND d.created_at < ${t24}
-    GROUP BY d.user_id HAVING COUNT(*) >= 5 ORDER BY n DESC LIMIT 5
-  `);
-  const rateLimit = runQuery(`
-    SELECT bucket, count AS c, window_start
-    FROM rate_limits
-    WHERE window_start >= ${t24} AND count >= 60
-    ORDER BY count DESC LIMIT 5
-  `);
-  const storage = runQuery(`
-    SELECT d.user_id, SUM(v.size_bytes) AS bytes, COUNT(DISTINCT d.slug) AS drops, u.github_login
-    FROM versions v JOIN drops d ON d.slug = v.slug
-    LEFT JOIN users u ON u.id = d.user_id
-    GROUP BY d.user_id ORDER BY bytes DESC LIMIT 5
-  `);
-  const editSpam = runQuery(`
-    SELECT slug, latest_version FROM drops
-    WHERE latest_version >= 100 ORDER BY latest_version DESC LIMIT 5
-  `);
-  const lock = runQuery(`
-    SELECT d.user_id, COUNT(*) AS n,
-           SUM(CASE WHEN password_hash IS NOT NULL THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS r,
-           u.github_login
-    FROM drops d LEFT JOIN users u ON u.id = d.user_id
-    GROUP BY d.user_id HAVING COUNT(*) >= 5 AND r >= 0.8
-    ORDER BY r DESC LIMIT 5
-  `);
-
   return {
     env: ENV_LABEL,
-    generated_at: now,
+    generated_at: Date.now(),
     window: win,
     buckets,
     summary: { drops, users, tokens, verify },
@@ -243,40 +272,39 @@ function overviewData(win, buckets) {
 
 function userDetail(userId) {
   if (!RE_USER.test(userId)) throw new Error("invalid user id");
+  const now = queryNow();
+  const t30 = now - 30 * DAY_MS;
 
-  const user = runQuery(`
+  const [[user], tokens, drops, verifications, dropsTs] = runQueries([
+    `
     SELECT id, display_name, github_login, github_user_id, created_at
     FROM users WHERE id = '${userId}'
-  `)[0];
-  if (!user) return null;
-
-  const tokens = runQuery(`
+  `,
+    `
     SELECT label, created_at, last_used_at, revoked_at
     FROM tokens WHERE user_id = '${userId}'
     ORDER BY created_at DESC
-  `);
-
-  const drops = runQuery(`
+  `,
+    `
     SELECT d.slug, d.title, d.created_at, d.updated_at, d.view_count,
            d.latest_version, (d.password_hash IS NOT NULL) AS locked,
            COALESCE((SELECT SUM(size_bytes) FROM versions WHERE slug = d.slug), 0) AS bytes
     FROM drops d WHERE d.user_id = '${userId}'
     ORDER BY d.created_at DESC
-  `);
-
-  const verifications = runQuery(`
+  `,
+    `
     SELECT code, status, label, created_at, expires_at
     FROM verifications WHERE user_id = '${userId}'
     ORDER BY created_at DESC LIMIT 10
-  `);
-
-  const now = Date.now();
-  const t30 = now - 30 * DAY_MS;
-  const dropsTs = runQuery(`
+  `,
+    `
     SELECT strftime('%Y-%m-%d', created_at/1000, 'unixepoch') AS bucket, COUNT(*) AS n
     FROM drops WHERE user_id = '${userId}' AND created_at >= ${t30}
     GROUP BY bucket
-  `);
+  `,
+  ]);
+  if (!user) return null;
+
   const labels = expectedBuckets("day", 30, now);
   const map = new Map(dropsTs.map((r) => [r.bucket, r.n]));
   const timeseries = labels.map((l) => ({ bucket: l, drops: Number(map.get(l) ?? 0) }));
@@ -287,22 +315,23 @@ function userDetail(userId) {
 function dropDetail(slug) {
   if (!RE_SLUG.test(slug)) throw new Error("invalid slug");
 
-  const drop = runQuery(`
+  const [[drop], [owner], versions] = runQueries([
+    `
     SELECT slug, user_id, title, description, latest_version, view_count,
            (password_hash IS NOT NULL) AS locked, created_at, updated_at
     FROM drops WHERE slug = '${slug}'
-  `)[0];
-  if (!drop) return null;
-
-  const owner = runQuery(`
-    SELECT id, github_login, created_at FROM users WHERE id = '${drop.user_id}'
-  `)[0];
-
-  const versions = runQuery(`
+  `,
+    `
+    SELECT id, github_login, created_at FROM users
+    WHERE id = (SELECT user_id FROM drops WHERE slug = '${slug}')
+  `,
+    `
     SELECT version, size_bytes, created_at,
            (context IS NOT NULL AND context != '') AS has_context
     FROM versions WHERE slug = '${slug}' ORDER BY version DESC
-  `);
+  `,
+  ]);
+  if (!drop) return null;
 
   return { drop, owner, versions };
 }

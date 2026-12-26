@@ -767,7 +767,11 @@ yourself wanting that, stop and ask the user first.
   matches `/^[A-Za-z0-9]{6,12}$/`, window is a fixed enum) before SQL
   interpolation because `wrangler d1 execute --command` doesn't accept
   bind params.
-- 30s in-memory query cache so click-around doesn't re-hit remote D1.
+- One wrangler process per view: `runQueries([...])` sends every statement
+  in one `--command`. Each wrangler start costs ~0.6s of CPU and ~230 MB, so
+  don't go back to one call per query. `stats.mjs` works the same way.
+- 30s in-memory query cache so click-around doesn't re-hit remote D1. Time
+  cutoffs are rounded to 30s (`queryNow()`) because the SQL is the cache key.
 - **Wrangler invocation:** the server runs
   `node node_modules/wrangler/bin/wrangler.js` directly, *not* `npx
   wrangler`. The `.bin/wrangler` shim is installed as a regular file
