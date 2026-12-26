@@ -21,6 +21,9 @@ export const STYLES_CSS = /* css */ `${FONT_FACE_CSS}
   --red-bg: #FCE8E6;
   --red-bg-stroke: #F4C7C3;
   --green-dot: #1F8F4A;
+  --old: #6B4F0A;         /* old-version tag, viewer only */
+  --old-bg: #FEF7E5;
+  --old-rule: #F0DDA8;
   --code-bg: #0A0A0A;
   --code-fg: #FAFAFA;
   --code-dim: #A3A3A3;
@@ -1112,7 +1115,7 @@ pre.lifecycle {
 .viewer-bar .right > a { color: inherit; }
 .viewer-bar .right > a:hover { color: var(--red); }
 /* Phone-only parts: the details button, the panel's intro, row labels. */
-.viewer-bar .more, .viewer-bar .about, .viewer-bar .k { display: none; }
+.viewer-bar .more, .viewer-bar .old-tag, .viewer-bar .about, .viewer-bar .k { display: none; }
 
 /* Phones: one row (wordmark / title / details button), so the drop gets
    the screen. .right becomes the panel that button opens, one labelled
@@ -1128,6 +1131,13 @@ pre.lifecycle {
     background: none; border: 0; border-radius: var(--r-sm);
     color: var(--ink-soft); cursor: pointer;
   }
+  .viewer-bar .old-tag {
+    display: block; flex: none; position: relative; margin-right: -10px;
+    padding: 5px 7px;
+    background: var(--old-bg); border: 1px solid var(--old-rule); border-radius: var(--r-sm);
+    font: 500 11.5px/1 var(--mono); color: var(--old); cursor: pointer;
+  }
+  .viewer-bar .old-tag::before { content: ""; position: absolute; inset: -11px 0; } /* 44px tap height */
   .viewer-bar .more:focus-visible { outline: 2px solid var(--ink); outline-offset: -4px; }
   .viewer-bar.open .more { color: var(--ink); }
   .viewer-bar.open::after { content: ""; position: fixed; inset: 0; z-index: -1; }

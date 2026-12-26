@@ -520,10 +520,13 @@ breadcrumb collapse (the breadcrumb itself stays).
 title (ellipsized), and a `⋯` button. Date, version, context, raw, the
 re-lock control and the "content by" note all live in the panel that button
 opens, as labelled 44px rows. The reader came for the drop, so a new viewer
-control goes in the panel, not the bar. Two things stay on the page: the
-old-version banner, because it changes what the reader is looking at, and the
-note on pages that collect answers, because people must see where answers go
-before they send any.
+control goes in the panel, not the bar. The one exception is the small
+amber `v1 old` tag, shown only on an old version, because it changes what
+the reader is looking at. Tapping it opens the panel, where the row under
+"Version" links to the latest one. On desktop the version chip
+itself takes the amber tint, with "view latest →" beside it. No banner. Pages
+that collect answers also keep one note under the bar, because people must
+see where answers go before they send any.
 
 **The unification rule:** if you are tempted to add an `<hr>` or a
 `border-bottom` to "section" these pages, *don't*. Use whitespace and
