@@ -38,10 +38,10 @@ export const apiRoutes = new Hono<{
   Variables: Variables;
 }>();
 
-apiRoutes.use("/drops", authMiddleware);
+// In Hono "/drops/*" also matches "/drops" itself. Registering both runs the
+// auth lookup twice per request.
 apiRoutes.use("/drops/*", authMiddleware);
 apiRoutes.use("/me", authMiddleware);
-apiRoutes.use("/tokens", authMiddleware);
 apiRoutes.use("/tokens/*", authMiddleware);
 
 // ───────────────────────────────────────────────────────────────────────
