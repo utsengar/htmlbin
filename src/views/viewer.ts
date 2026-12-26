@@ -244,6 +244,12 @@ ${
       : ""
   }
 </div>
+<script>
+// The frame can load before the script below arrives, so hold its messages.
+const early = [];
+const holdEarly = (e) => early.push(e);
+window.addEventListener('message', holdEarly);
+</script>
 <iframe class="canvas"
         src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
         title="${title}"
@@ -293,7 +299,7 @@ ${
   // accept two requests, both limited to this drop, and only from the frame.
   const frame = document.querySelector('iframe.canvas');
   const acceptsResponses = ${drop.responses_enabled ? "true" : "false"};
-  window.addEventListener('message', async (e) => {
+  const onMessage = async (e) => {
     const m = e.data;
     if (e.source !== frame.contentWindow || !m || m.htmlbin !== 1) return;
     const reply = (r) => e.source.postMessage({ htmlbin: 1, id: m.id, ...r }, '*');
@@ -321,7 +327,10 @@ ${
     } catch {
       refuse('network', 'Could not reach the server. Try again.');
     }
-  });
+  };
+  window.removeEventListener('message', holdEarly);
+  window.addEventListener('message', onMessage);
+  early.forEach(onMessage);
 
   // --- context disclosure ---
   const tog = document.getElementById('ctxToggle');
