@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import type { GitStorage } from "./git";
 
 // Cloudflare Workers AI binding. Specifically the toMarkdown helper for
 // converting any HTML/PDF/document blob into Markdown for agent
@@ -21,6 +22,8 @@ export type Bindings = {
   DB: D1Database;
   DROPS_KV: KVNamespace;
   AI: WorkersAI;
+  // Git storage (src/git.ts). Optional: without it only the git routes fail.
+  ARTIFACTS?: GitStorage;
   PUBLIC_URL: string;
   TOKEN_PEPPER: string;
   // GitHub OAuth — single human identity check on /verify. The dev
@@ -59,6 +62,8 @@ export type Drop = {
   view_count: number;
   // JSON-encoded Record<string,string>. Parse via parseMetadata() in drops.ts.
   metadata: string;
+  // 0 | 1. Undefined until migrations/0003 has been applied.
+  responses_enabled?: number;
   created_at: number;
   updated_at: number;
 };

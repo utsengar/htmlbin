@@ -29,6 +29,13 @@ import {
 import { STYLES_CSS, STYLE_INLINE } from "./styles";
 import { getFont } from "./fonts";
 import { injectMobileSafetyNet } from "./safety-net";
+import { monitoringOptions } from "./monitoring";
+import { RAW_CSP } from "./sandbox";
+import { registerVisitorRoutes, runSchedule } from "./live";
+import { registerConnectPages } from "./connectors";
+import { registerGitRoutes } from "./git";
+import { CLIENT_DOC_PATH, clientDocument } from "./mcp";
+import { PAGE_SCRIPT } from "./page-script";
 import {
   signUnlockToken,
   verifyPassword,
@@ -77,7 +84,8 @@ app.use("*", async (c, next) => {
     "max-age=31536000; includeSubDomains; preload"
   );
   c.res.headers.set("X-Content-Type-Options", "nosniff");
-  c.res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (!c.res.headers.has("referrer-policy"))
+    c.res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   c.res.headers.set(
     "Permissions-Policy",
     "geolocation=(), camera=(), microphone=(), payment=(), usb=()"
@@ -819,13 +827,28 @@ app.on(["GET", "HEAD"], "/p/:slug/raw", async (c) => {
       // Defense-in-depth for the served HTML:
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
-      // CSP: allow inline scripts/styles (drops are user-authored), but block
-      // top-level navigation hijacking and disallow being framed by other origins.
-      "Content-Security-Policy":
-        "frame-ancestors 'self'; base-uri 'none'; form-action 'self' https:",
+      "Content-Security-Policy": RAW_CSP,
     },
   });
 });
+
+// ----- Live pages -----------------------------------------------------------
+registerVisitorRoutes(app);
+registerConnectPages(app);
+registerGitRoutes(app);
+
+// Who we are, for services that look an app up by URL during sign-in.
+app.on(["GET", "HEAD"], CLIENT_DOC_PATH, (c) => {
+  c.header("Cache-Control", "public, max-age=3600");
+  return c.json(clientDocument(c.env.PUBLIC_URL));
+});
+
+app.on(["GET", "HEAD"], "/page.js", (c) =>
+  c.body(PAGE_SCRIPT, 200, {
+    "Content-Type": "application/javascript; charset=utf-8",
+    "Cache-Control": "public, max-age=300, s-maxage=3600",
+  })
+);
 
 // ----- 404 ----------------------------------------------------------------
 app.notFound((c) => {
@@ -889,13 +912,10 @@ ${pageHead({ verb: "GET", path: "/p/<unknown>" })}
 // SENTRY_DSN is unset (dev or pre-setup) the SDK no-ops cleanly.
 const handler: ExportedHandler<Bindings> = {
   fetch: (request, env, ctx) => app.fetch(request, env, ctx),
+  scheduled: (_event, env, ctx) => ctx.waitUntil(runSchedule(env)),
 };
 
 export default Sentry.withSentry(
-  (env: Bindings) => ({
-    dsn: env.SENTRY_DSN,
-    tracesSampleRate: 0.1,
-    sendDefaultPii: false,
-  }),
+  (env: Bindings) => monitoringOptions(env.SENTRY_DSN),
   handler,
 );

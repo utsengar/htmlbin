@@ -51,7 +51,7 @@ import {
 } from "./db";
 import { approvePage, declinedPage, verifyPage } from "./views/verify";
 
-const DEV_MOCK = "dev-mock";
+export const DEV_MOCK = "dev-mock";
 
 // Workers' fetch has no default timeout, so a GitHub that accepts and never
 // answers would hang the sign-in page. Per call, covering headers and body.
@@ -345,7 +345,7 @@ githubOAuthRoutes.post("/auth/github/approve", async (c) => {
 
 // ---------------------------------------------------------------------------
 
-async function exchangeCode(
+export async function exchangeCode(
   code: string,
   clientId: string,
   clientSecret: string,
@@ -381,7 +381,7 @@ async function exchangeCode(
   return { access_token: json.access_token };
 }
 
-async function fetchGitHubUser(
+export async function fetchGitHubUser(
   accessToken: string
 ): Promise<{ id: number; login: string }> {
   const res = await fetch("https://api.github.com/user", {
@@ -404,7 +404,7 @@ async function fetchGitHubUser(
 
 // Dev-mock id: SHA-256(login) → first 4 bytes → uint32. Same login always
 // resolves to the same id, different logins almost certainly don't collide.
-async function stableMockId(login: string): Promise<number> {
+export async function stableMockId(login: string): Promise<number> {
   const buf = new TextEncoder().encode(login);
   const hash = await crypto.subtle.digest("SHA-256", buf);
   const v = new DataView(hash);
