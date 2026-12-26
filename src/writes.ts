@@ -168,6 +168,10 @@ export function deleteDropStatements(
     db.prepare(`DELETE FROM rate_limits WHERE ${HELD_ROWS("?1")} AND EXISTS ${owned}`)
       .bind(slug, userId),
     db.prepare(`DELETE FROM versions WHERE slug IN ${owned}`).bind(slug, userId),
+    // Live data (migrations/0003). Limited to the owner's drop like the rest,
+    // because this runs before the caller is known to own it.
+    db.prepare(`DELETE FROM responses WHERE slug IN ${owned}`).bind(slug, userId),
+    db.prepare(`DELETE FROM sources WHERE slug IN ${owned}`).bind(slug, userId),
     db.prepare(`DELETE FROM drops WHERE slug = ?1 AND user_id = ?2`).bind(slug, userId),
   ];
 }

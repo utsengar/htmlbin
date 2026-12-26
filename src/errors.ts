@@ -34,10 +34,13 @@ export type ErrorCode =
   | "version_limit_reached"
   | "last_version_cannot_be_deleted"
   | "metadata_only_on_patch"
+  | "responses_disabled"
+  | "needs_click"
+  | "upstream_failed"
   | "server_misconfigured";
 
 export type HttpStatus =
-  | 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503;
+  | 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 502 | 503;
 
 export function apiError(
   c: Context,

@@ -5,8 +5,13 @@ import { authRoutes } from "./auth";
 import { githubOAuthRoutes } from "./github-oauth";
 import { apiRoutes } from "./drops";
 import { buildOnboardJson, buildOnboardText } from "./onboard";
+import { pageHead } from "./views/chrome";
 import { landingPage } from "./views/landing";
 import { verifyPage } from "./views/verify";
+import { hostHtmlFreePage } from "./views/hostHtmlFree";
+import { shareHtmlFilePage } from "./views/shareHtmlFile";
+import { howToShareHtmlPage } from "./views/howToShareHtml";
+import { previewHtmlPage } from "./views/previewHtml";
 import { viewerPage, passcodeGatePage } from "./views/viewer";
 import { FAVICON_SVG } from "./views/favicon";
 import { OG_SVG, dropOgSvg } from "./views/og-image";
@@ -21,8 +26,11 @@ import {
   sitemapXml,
 } from "./discoverability";
 import { STYLES_CSS, STYLE_INLINE } from "./styles";
-import { FONTS } from "./fonts";
+import { getFont } from "./fonts";
 import { injectMobileSafetyNet } from "./safety-net";
+import { RAW_CSP } from "./sandbox";
+import { registerVisitorRoutes, runSchedule } from "./live";
+import { PAGE_SCRIPT } from "./page-script";
 import {
   signUnlockToken,
   verifyPassword,
@@ -33,8 +41,10 @@ import {
   getDrop,
   getDropForRaw,
   getDropForView,
+  rateLimit,
 } from "./db";
 import { isValidSlug } from "./slug";
+import { dropCacheTag } from "./edge-cache";
 import { apiError } from "./errors";
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -47,6 +57,9 @@ const ogPng = () => import("./views/og-png");
 // scripts/setup.mjs is 64 hex chars (32 bytes); 32 chars is a generous
 // floor that still rejects empty / placeholder values.
 const MIN_PEPPER_LENGTH = 32;
+
+// Passcode attempts per drop, per IP.
+const UNLOCK_ATTEMPTS_PER_MINUTE = 10;
 
 // ----- Global security headers --------------------------------------------
 //
@@ -120,6 +133,36 @@ app.use("*", async (c, next) => {
   }
 });
 
+// ----- Edge cache policy ---------------------------------------------------
+//
+// Workers Cache (wrangler.toml [cache]) sits in front of this Worker and
+// follows Cache-Control. Two rules keep it safe:
+//   1. Caching is opt-in. With no Cache-Control the edge would keep a 200 for
+//      2 hours, including /api/auth/poll, which reveals a token.
+//   2. Public pages under /p/ are stored for 60s and tagged per drop. Every
+//      change to a drop purges its tag (src/edge-cache.ts); the short TTL caps
+//      how long a stale copy survives if a purge fails. must-revalidate stops
+//      the edge serving an expired copy when the Worker errors.
+app.use("*", async (c, next) => {
+  await next();
+  if (!c.res.headers.has("cache-control")) {
+    c.res.headers.set("Cache-Control", "private, no-store");
+  }
+  if (c.req.path.startsWith("/p/")) {
+    const isPublic = c.res.headers.get("cache-control")!.startsWith("public");
+    const slug = c.req.path.split("/")[2] ?? "";
+    if (isPublic && isValidSlug(slug)) {
+      c.res.headers.set(
+        "Cloudflare-CDN-Cache-Control",
+        "public, max-age=60, must-revalidate"
+      );
+      c.res.headers.set("Cache-Tag", dropCacheTag(slug));
+    } else {
+      c.res.headers.set("Cloudflare-CDN-Cache-Control", "no-store");
+    }
+  }
+});
+
 // ----- Required-config check ----------------------------------------------
 //
 // TOKEN_PEPPER is required for token hashing AND for HMAC-signed unlock
@@ -141,6 +184,25 @@ app.use("*", async (c, next) => {
   await next();
 });
 
+// ----- SEO content pages (app-chrome documents, indexable) -----------------
+// One route per target query cluster.
+app.on(["GET", "HEAD"], "/host-html-free", (c) => {
+  c.header("Cache-Control", "public, max-age=60, s-maxage=300");
+  return c.html(hostHtmlFreePage(c.env));
+});
+app.on(["GET", "HEAD"], "/share-html-file", (c) => {
+  c.header("Cache-Control", "public, max-age=60, s-maxage=300");
+  return c.html(shareHtmlFilePage(c.env));
+});
+app.on(["GET", "HEAD"], "/how-to-share-html", (c) => {
+  c.header("Cache-Control", "public, max-age=60, s-maxage=300");
+  return c.html(howToShareHtmlPage(c.env));
+});
+app.on(["GET", "HEAD"], "/preview-html", (c) => {
+  c.header("Cache-Control", "public, max-age=60, s-maxage=300");
+  return c.html(previewHtmlPage(c.env));
+});
+
 // ----- Public landing -----------------------------------------------------
 app.on(["GET", "HEAD"], "/", async (c) => {
   // Content-negotiation: agents asking for Markdown get the landing as
@@ -155,7 +217,9 @@ app.on(["GET", "HEAD"], "/", async (c) => {
   // baked into the bundle). 1min browser, 5min edge — the edge stops
   // hammering the Worker for repeat traffic; browser cache is short
   // enough that copy edits surface fast.
+  // Vary keeps the HTML and markdown variants of this URL apart in the cache.
   c.header("Cache-Control", "public, max-age=60, s-maxage=300");
+  c.header("Vary", "Accept");
   return c.html(landingPage(c.env));
 });
 
@@ -261,7 +325,7 @@ app.on(["GET", "HEAD"], "/sentry.js", (c) => {
 // Filenames are content-stable (Geist-400.woff2 etc.); cache forever.
 app.on(["GET", "HEAD"], "/fonts/:name", (c) => {
   const name = c.req.param("name");
-  const body = FONTS[name];
+  const body = getFont(name);
   if (!body) return c.notFound();
   return new Response(body, {
     headers: {
@@ -282,7 +346,10 @@ app.get("/favicon.svg", () => {
 });
 // Browsers still hit /favicon.ico unconditionally — point them at the SVG
 // (browsers handle the mime type; we send a 301 to keep things tidy).
-app.get("/favicon.ico", (c) => c.redirect("/favicon.svg", 301));
+app.get("/favicon.ico", (c) => {
+  c.header("Cache-Control", "public, max-age=86400");
+  return c.redirect("/favicon.svg", 301);
+});
 
 // ----- Open Graph images ------------------------------------------------
 //
@@ -633,12 +700,10 @@ app.on(["GET", "HEAD"], "/p/:slug", async (c) => {
 
   c.executionCtx.waitUntil(bumpViewCount(c.env.DB, slug));
 
-  // Cache the viewer page at the edge for 15 minutes. Tradeoff: view-
-  // count bumps only fire on cache misses, so the counter becomes a
-  // sampled-ish lower bound rather than every-pageview. We accept that
-  // approximation — view counts are vanity-ish; the Worker savings on
-  // every repeat hit are real. Locked drops stay uncached because their
-  // response depends on the unlock cookie state.
+  // The edge keeps this page for 60s (see "Edge cache policy" above), so
+  // view_count counts at most about one view per minute per cache location. It
+  // is a lower bound, not every pageview. Locked drops stay uncached because
+  // their response depends on the unlock cookie.
   if (drop.password_hash) {
     c.header("Cache-Control", "private, no-store");
   } else {
@@ -665,6 +730,26 @@ app.post("/p/:slug/unlock", async (c) => {
     return c.redirect(`/p/${slug}`, 302);
   }
 
+  // Checking a passcode runs 100k PBKDF2 iterations (~12 ms of CPU), and this
+  // route needs no auth. Cap attempts before doing that work; the cap also
+  // slows down guessing.
+  const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+  const rl = await rateLimit(
+    c.env.DB,
+    `unlock:${slug}:${ip}`,
+    UNLOCK_ATTEMPTS_PER_MINUTE,
+    60_000
+  );
+  if (!rl.ok) {
+    c.header("Retry-After", String(rl.retryAfter));
+    return c.html(
+      passcodeGatePage(c.env, drop, {
+        error: `too many attempts · try again in ${rl.retryAfter}s`,
+      }),
+      429
+    );
+  }
+
   const form = await c.req.formData();
   const passcode = String(form.get("passcode") ?? "");
   const ok = await verifyPassword(
@@ -673,7 +758,7 @@ app.post("/p/:slug/unlock", async (c) => {
     drop.password_hash
   );
   if (!ok) {
-    return c.html(passcodeGatePage(c.env, drop, { error: true }));
+    return c.html(passcodeGatePage(c.env, drop, { error: "incorrect passcode" }));
   }
 
   // 24-hour signed unlock cookie, scoped to this slug.
@@ -770,13 +855,20 @@ app.on(["GET", "HEAD"], "/p/:slug/raw", async (c) => {
       // Defense-in-depth for the served HTML:
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
-      // CSP: allow inline scripts/styles (drops are user-authored), but block
-      // top-level navigation hijacking and disallow being framed by other origins.
-      "Content-Security-Policy":
-        "frame-ancestors 'self'; base-uri 'none'; form-action 'self' https:",
+      "Content-Security-Policy": RAW_CSP,
     },
   });
 });
+
+// ----- Live pages -----------------------------------------------------------
+registerVisitorRoutes(app);
+
+app.on(["GET", "HEAD"], "/page.js", (c) =>
+  c.body(PAGE_SCRIPT, 200, {
+    "Content-Type": "application/javascript; charset=utf-8",
+    "Cache-Control": "public, max-age=300, s-maxage=3600",
+  })
+);
 
 // ----- 404 ----------------------------------------------------------------
 app.notFound((c) => {
@@ -816,21 +908,7 @@ function notFoundHtml(publicUrl: string): string {
 ${STYLE_INLINE}
 </head>
 <body>
-<header class="page-head">
-  <div class="row">
-    <div class="crumb">
-      <a href="/" class="wordmark">htmlbin</a>
-      <span class="slash">/</span>
-      <span class="verb">GET</span>
-      <span class="path">/p/&lt;unknown&gt;</span>
-      <span class="ver">v1</span>
-    </div>
-    <div class="head-meta">
-      <a href="/htmlbin">/htmlbin</a>
-      <a href="/api/onboard">/api/onboard</a>
-    </div>
-  </div>
-</header>
+${pageHead({ verb: "GET", path: "/p/<unknown>" })}
 <main>
   <details class="req" aria-label="memo">
     <summary class="reqline"><span class="verb">GET</span> <span class="path">/p/&lt;unknown&gt;</span> <span class="proto">HTTP/1.1</span></summary>
@@ -854,6 +932,7 @@ ${STYLE_INLINE}
 // SENTRY_DSN is unset (dev or pre-setup) the SDK no-ops cleanly.
 const handler: ExportedHandler<Bindings> = {
   fetch: (request, env, ctx) => app.fetch(request, env, ctx),
+  scheduled: (_event, env, ctx) => ctx.waitUntil(runSchedule(env)),
 };
 
 export default Sentry.withSentry(

@@ -22,11 +22,18 @@ function decodeBase64(b64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-// Decode once at module init (cold-start cost only). Each entry is a
-// fresh ArrayBuffer ready to ship as a Response body.
-export const FONTS: Record<string, ArrayBuffer> = Object.fromEntries(
-  Object.entries(FONTS_BASE64).map(([name, b64]) => [name, decodeBase64(b64)])
-);
+// Decode each font the first time it's requested, then keep it for the life of
+// the isolate. Most cold starts serve an API call or a page, not a font.
+const decoded = new Map<string, ArrayBuffer>();
+
+export function getFont(name: string): ArrayBuffer | null {
+  const hit = decoded.get(name);
+  if (hit) return hit;
+  if (!Object.hasOwn(FONTS_BASE64, name)) return null;
+  const font = decodeBase64(FONTS_BASE64[name]!);
+  decoded.set(name, font);
+  return font;
+}
 
 // Standard @font-face CSS for the local fonts. Inlined into the global
 // stylesheet so there is no extra request for the @font-face declarations.

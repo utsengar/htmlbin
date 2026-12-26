@@ -59,6 +59,8 @@ export type Drop = {
   view_count: number;
   // JSON-encoded Record<string,string>. Parse via parseMetadata() in drops.ts.
   metadata: string;
+  // 0 | 1. Undefined until migrations/0003 has been applied.
+  responses_enabled?: number;
   created_at: number;
   updated_at: number;
 };

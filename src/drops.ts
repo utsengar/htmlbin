@@ -23,6 +23,8 @@ import {
   unfinishedDelete,
 } from "./writes";
 import { apiError } from "./errors";
+import { registerLiveApi } from "./live";
+import { purgeDrop } from "./edge-cache";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_TITLE = 200;
@@ -58,6 +60,10 @@ export const apiRoutes = new Hono<{
 apiRoutes.use("/drops/*", authMiddleware);
 apiRoutes.use("/me", authMiddleware);
 apiRoutes.use("/tokens/*", authMiddleware);
+apiRoutes.use("/secrets", authMiddleware);
+apiRoutes.use("/secrets/*", authMiddleware);
+
+registerLiveApi(apiRoutes);
 
 // ───────────────────────────────────────────────────────────────────────
 // /api/me — caller's identity, with token + drop count
@@ -252,7 +258,7 @@ apiRoutes.post("/drops", async (c) => {
   // Passcode (stored in the legacy `password_hash` / `password_salt` columns
   // — the columns predate the user-facing rename to "passcode" but the
   // hashing semantics are identical).
-  const { title, description, html, passcode, context, metadataRaw } = checked;
+  const { title, description, html, passcode, context, metadataRaw, responsesEnabled } = checked;
   const hashed = passcode ? await hashPassword(passcode) : null;
 
   const created: Drop = {
@@ -265,6 +271,7 @@ apiRoutes.post("/drops", async (c) => {
     latest_version: 1,
     view_count: 0,
     metadata: metadataRaw,
+    responses_enabled: responsesEnabled ? 1 : 0,
     created_at: Date.now(),
     updated_at: 0,
   };
@@ -288,6 +295,9 @@ apiRoutes.post("/drops", async (c) => {
       `INSERT INTO versions (slug, version, size_bytes, context, created_at)
        VALUES (?, 1, ?, ?, ?)`
     ).bind(slug, byteLength(html), context || null, created.created_at),
+    // Its own statement, and only when asked for: deployments that haven't
+    // applied migrations/0003 yet keep publishing normally.
+    ...setResponsesEnabled(c.env.DB, slug, responsesEnabled),
   ]);
 
   // Answer from the values just written. Re-reading the row could fail after
@@ -347,11 +357,13 @@ apiRoutes.put("/drops/:slug", async (c) => {
   // Body first, rows second: a version is never visible before its HTML is. If
   // either step reports an error it may still have landed, so nothing is undone
   // here (see holdNextVersion).
-  const { title, description, html, context, metadataRaw } = checked;
+  const { title, description, html, context, metadataRaw, responsesEnabled } = checked;
   await c.env.DROPS_KV.put(`html:${slug}:v${version}`, html);
   const savedAt = Date.now();
   const held = heldBinds(slug, version, now);
-  const [, updateRes] = await c.env.DB.batch<any>([
+  const saved = await c.env.DB.batch<any>([
+    // Before the UPDATE, so the row it returns has the new setting.
+    ...setResponsesEnabled(c.env.DB, slug, responsesEnabled),
     c.env.DB.prepare(
       `INSERT INTO versions (slug, version, size_bytes, context, created_at)
        SELECT slug, ?, ?, ?, ? FROM drops
@@ -372,7 +384,7 @@ apiRoutes.put("/drops/:slug", async (c) => {
     ),
     releaseVersion(c.env.DB, slug, version),
   ]);
-  const updated = updateRes!.results[0] as Drop | undefined;
+  const updated = saved[saved.length - 2]!.results[0] as Drop | undefined;
   if (!updated) {
     // The drop was deleted while this update was in flight. Its slug is never
     // given to another drop, so the body can go.
@@ -380,6 +392,7 @@ apiRoutes.put("/drops/:slug", async (c) => {
     c.executionCtx.waitUntil(c.env.DROPS_KV.delete(`html:${slug}:v${version}`));
     return apiError(c, "not_found", "No such drop.", 404);
   }
+  await purgeDrop(slug);
   return c.json(serializeDrop(updated, c.env.PUBLIC_URL));
 });
 
@@ -403,6 +416,7 @@ apiRoutes.patch("/drops/:slug", async (c) => {
         description?: string;
         html?: string;
         metadata?: unknown;
+        responses_enabled?: unknown;
       }
     | null;
   if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
@@ -444,6 +458,9 @@ apiRoutes.patch("/drops/:slug", async (c) => {
       { max: MAX_DESCRIPTION }
     );
 
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
+
   // Replace-whole semantics: absent → untouched, {} → cleared, {k:v} → overwrite.
   let metadataRaw: string | null = null;
   if (body.metadata !== undefined) {
@@ -452,6 +469,8 @@ apiRoutes.patch("/drops/:slug", async (c) => {
     metadataRaw = m.raw;
   }
 
+  for (const q of setResponsesEnabled(c.env.DB, slug, body.responses_enabled))
+    await q.run();
   const updated = await c.env.DB.prepare(
     `UPDATE drops
         SET title = COALESCE(?, title),
@@ -468,6 +487,7 @@ apiRoutes.patch("/drops/:slug", async (c) => {
     .first<Drop>();
   // Deleted since the check above.
   if (!updated) return apiError(c, "not_found", "No such drop.", 404);
+  await purgeDrop(slug);
   return c.json(serializeDrop(updated, c.env.PUBLIC_URL));
 });
 
@@ -573,6 +593,7 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
       409
     );
 
+  await purgeDrop(slug);
   // The version is already gone for every reader. Its number is free again only
   // once its body is surely gone; if this fails, deleting the drop removes it.
   try {
@@ -614,7 +635,11 @@ apiRoutes.delete("/drops/:slug", async (c) => {
     return apiError(c, "forbidden", "This drop belongs to another user.", 403);
 
   const highest = rest[rest.length - 2]!.results[0].count as number;
+  // waitUntil as well, so the purge still happens if the client disconnects.
+  const purged = purgeDrop(slug);
+  c.executionCtx.waitUntil(purged);
   c.executionCtx.waitUntil(deleteBodies(c.env, slug, highest));
+  await purged;
   return new Response(null, { status: 204 });
 });
 
@@ -666,6 +691,7 @@ apiRoutes.post("/drops/:slug/passcode", async (c) => {
 
   // Deleted since the check above.
   if (!updated) return apiError(c, "not_found", "No such drop.", 404);
+  await purgeDrop(slug);
   return c.json(serializeDrop(updated, c.env.PUBLIC_URL));
 });
 
@@ -720,7 +746,10 @@ async function deleteBodies(
 // rate limits take precedence over a bad body.
 async function readCreateBody(
   c: any
-): Promise<Response | (CreateBody & { metadataRaw: string })> {
+): Promise<
+  | Response
+  | (CreateBody & { metadataRaw: string; responsesEnabled?: boolean })
+> {
   const body = (await c.req.json().catch(() => null)) as
     | {
         title?: string;
@@ -729,6 +758,7 @@ async function readCreateBody(
         passcode?: string;
         context?: string;
         metadata?: unknown;
+        responses_enabled?: unknown;
       }
     | null;
   if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
@@ -749,6 +779,9 @@ async function readCreateBody(
   if (valid.error)
     return apiError(c, valid.error.code, valid.error.message, 400, valid.error.details);
 
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
+
   // Optional metadata bag — store {} if omitted, validated JSON otherwise.
   let metadataRaw = "{}";
   if (body.metadata !== undefined) {
@@ -757,7 +790,7 @@ async function readCreateBody(
     metadataRaw = m.raw;
   }
 
-  return { ...valid.value, metadataRaw };
+  return { ...valid.value, metadataRaw, responsesEnabled: body.responses_enabled };
 }
 
 // Same for an update. `metadataRaw` is null when the caller left it out.
@@ -769,6 +802,7 @@ async function readUpdateBody(c: any): Promise<
       html: string;
       context?: string;
       metadataRaw: string | null;
+      responsesEnabled?: boolean;
     }
 > {
   const body = (await c.req.json().catch(() => null)) as
@@ -778,6 +812,7 @@ async function readUpdateBody(c: any): Promise<
         html?: string;
         context?: string;
         metadata?: unknown;
+        responses_enabled?: unknown;
       }
     | null;
   if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
@@ -802,6 +837,9 @@ async function readUpdateBody(c: any): Promise<
       "PUT mints a new version and requires `html`. For metadata-only edits, use PATCH.",
       400
     );
+
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
 
   // Optional metadata replace alongside the new version. null when absent,
   // JSON string when caller is updating (including {} to clear).
@@ -843,7 +881,10 @@ async function readUpdateBody(c: any): Promise<
       { max_bytes: MAX_CONTEXT_BYTES }
     );
 
-  return { title, description, html: body.html, context: body.context, metadataRaw };
+  return {
+    title, description, html: body.html, context: body.context, metadataRaw,
+    responsesEnabled: body.responses_enabled,
+  };
 }
 
 function writeRateLimited(c: any, now: number): Response {
@@ -872,6 +913,12 @@ function nonStringFields(
   );
 }
 
+function setResponsesEnabled(db: D1Database, slug: string, value: unknown) {
+  return typeof value === "boolean"
+    ? [db.prepare(`UPDATE drops SET responses_enabled = ? WHERE slug = ?`).bind(value ? 1 : 0, slug)]
+    : [];
+}
+
 // Canonical Drop JSON shape — every mutating + read endpoint returns this.
 function serializeDrop(d: Drop, publicUrl: string) {
   return {
@@ -885,6 +932,7 @@ function serializeDrop(d: Drop, publicUrl: string) {
     view_count: d.view_count,
     // Always present, default {}. Stripe-style: never omit, never undefined.
     metadata: parseMetadata(d.metadata),
+    responses_enabled: !!d.responses_enabled,
     created_at: d.created_at,
     updated_at: d.updated_at,
   };

@@ -121,6 +121,10 @@ CSS edit, so the edge cache busts on deploy without a manual version
 change. Per-page overrides should stay tiny. Don't hard-code
 `/style.css` in new views; import the constant.
 
+Pages inline the stylesheet through `STYLE_INLINE`, which strips comments
+and collapses whitespace (`compactCss()`), so comment freely in
+`styles.ts`. `/style.css` still serves the commented source.
+
 **Landing content lives in `src/views/landing.ts`:**
 
 - `EXAMPLES` — the hand-curated "a few pages people have published" list.
@@ -174,6 +178,10 @@ existing hb_… token" UX was deleted in the same change.
 verify code as the OAuth `state` param — it's already a short-lived,
 single-use secret. The callback re-checks `verifications.status` after
 GitHub returns, in case the row expired during the round-trip.
+Both GitHub calls time out after 10 s each (headers and body) and show the
+"Couldn't reach GitHub" page. No token is minted and the request stays
+pending, so the same link works for another try until it expires. That try
+goes through GitHub again and gets a new OAuth code.
 
 **Never mint a token in the callback.** Signing in proves who the human
 is, not that they started this request, and GitHub usually skips its own
@@ -231,6 +239,12 @@ lists the three endpoints and the token path.
 
 `buildOnboardJson()` and `buildOnboardText()` both live in `onboard.ts`
 and must stay in sync when the protocol changes.
+
+**Every POST/PUT example that carries HTML uploads it from a file.** Never
+show the page inline in a `-d '{…}'` body: agents copy it and retype the
+whole page for each edit. The recipes are in `publish.from_file` and
+`iterate.new_version.from_file`, the markdown variant, and both copies of the
+skill. The e2e script runs the descriptor's commands as served.
 
 ## API design conventions (locked pre-launch)
 
@@ -371,6 +385,56 @@ If you ever change the CSS in `safety-net.ts`, also update:
 The e2e test asserts both `data-htmlbin-safety` and the injected
 `name="viewport"` are present on `/p/:slug/raw`.
 
+## Published pages are sandboxed everywhere
+
+`src/sandbox.ts` holds one policy, used by the viewer's `<iframe sandbox>` and
+by the CSP `sandbox` directive on `/p/:slug/raw`. Published pages therefore
+always get an opaque origin, in the viewer, in the landing showcase, and when
+the raw URL is opened directly. **Never add `allow-same-origin`.** As a result
+`localStorage` and cookies don't work inside a drop on either route.
+
+## Live pages (answers + outside data)
+
+A drop that loads `/page.js` can collect answers and read named data sources.
+`src/live.ts` has the routes and cron, `src/upstream.ts` makes every outside
+call, `src/page-script.ts` is the helper.
+
+**Request path:** page → `postMessage` → viewer → `/p/:slug/...`. The page has
+an opaque origin and can't call us itself, which is why CORS stays off. The
+viewer accepts messages only from its own iframe, and only two kinds. So live
+features work at `/p/:slug` and not on `/raw`.
+
+Rules to keep:
+
+- **A page never supplies a URL.** The owner fixes host, path and method; a
+  visitor only fills declared query params. `GET` only for now.
+- **Keys go in a header, never a URL**, because URLs reach logs and Sentry
+  traces. Each key is tied to one host. Error messages never include a URL,
+  header or reply body.
+- **`fields` is required with a key**, since anyone with the link sees the result.
+- **Daily caps use `spend()`**, one atomic statement. `rateLimit()` is
+  best-effort and only for per-visitor smoothing.
+- **Answers are untrusted.** The API says so in `notice`, and the skill repeats
+  it. Visitors can never read answers back.
+- **The viewer shows where answers go** and refuses to send if it was rendered
+  without that notice. It also needs a click, so a page can't send on load.
+- The human enters keys in their own terminal, not in chat. No key UI (rule 4).
+
+Feeds run from the `[triggers]` cron every 5 minutes, at most 40 per run.
+`wrangler versions upload` doesn't apply triggers, so **previews never run
+the schedule**; a feed is still fetched once when it is saved.
+
+**Migration order:** apply `migrations/0003-live-pages.sql` to production before
+merging. Code without the tables still publishes, reads and deletes drops, but
+live endpoints return 500.
+
+Local tests can't reach real APIs, so under the `dev-mock` sentinel the host
+`api.mock.test` is answered by `src/mock-upstream.ts`.
+
+Not built: a public report link, a separate domain for published pages, `POST`
+sources (so no AI chat), and CLI commands. The new error codes need mirroring
+in the CLI repo.
+
 ## Passcode (soft share gate)
 
 Drops can be gated by a **passcode** (renamed from "password" in May 2026 —
@@ -400,6 +464,12 @@ agent's reasoning trace, prompt, or thinking that produced the version.
 The viewer exposes it under a discreet "context" disclosure when present.
 **Opt-in per request — agents must only include it when the human has
 agreed; it can be sensitive.**
+
+The panel is written *after* the iframe in the viewer's HTML: context can
+be 64 KB, and the browser can't request the drop until it reaches the
+iframe tag. The toggle moves the panel above the iframe on first open, so
+reading and tab order are unchanged. Never move the iframe itself — that
+reloads the drop.
 
 ## Drop metadata (owner-side tag bag)
 
@@ -640,10 +710,14 @@ WASM gotchas (don't relitigate):
 - Geist + Geist Mono are fetched once from jsDelivr `@fontsource/geist`,
   cached in module memory, then bundled into a single KV blob
   (`og-fonts:v1`) so cold starts only do the network fetch once per
-  edge node lifetime.
+  edge node lifetime. The fetch gives up after 5 s and the route falls
+  back to the SVG; failures are not cached.
 - Rendered PNGs are KV-cached per slug+version
   (`og-png:<slug>:v<n>:<rev>`) and per landing
   (`og-png:landing:v<rev>`). Bump the `:rev` suffix to invalidate.
+- Always render through `rasterize()`, which calls `free()` on the resvg
+  objects. WASM memory isn't garbage-collected here, so skipping it leaks
+  about 3 MB per render.
 - If satori or resvg fail at request time, the route redirects to the
   SVG variant so social cards never hard-fail. `?debug=1` on the route
   surfaces the underlying error.
@@ -708,7 +782,7 @@ serve more static files), the steps:
 1. `mv assets/fonts public/fonts`
 2. Add `[assets] directory = "./public"` to `wrangler.toml`
 3. Delete `src/fonts.ts` and `src/fonts-data.ts`
-4. Remove the `/fonts/:name` route + `FONTS` import in `src/index.ts`
+4. Remove the `/fonts/:name` route + `getFont` import in `src/index.ts`
 5. Move `FONT_FACE_CSS` into `src/styles.ts` as an inline string
    (or keep it where it is in a renamed file)
 
@@ -749,6 +823,10 @@ Mandatory loop for every change:
 5. Hand the preview URL to the user, wait for explicit approval.
 6. Merge the PR → production deploys automatically.
 
+Changes that touch only root `*.md`, `docs/`, `patterns/`, `skills/` or
+`scripts/` skip the workflow: none of those paths are in the Worker bundle,
+so there is no preview URL to wait for. Review the diff and merge.
+
 Concurrency cancels superseded PR runs but never cancels a mid-flight
 `main` deploy. The only secret in GitHub is `CLOUDFLARE_API_TOKEN`
 (template "Edit Cloudflare Workers"). Worker secrets (`TOKEN_PEPPER`,
@@ -787,7 +865,11 @@ yourself wanting that, stop and ask the user first.
   matches `/^[A-Za-z0-9]{6,12}$/`, window is a fixed enum) before SQL
   interpolation because `wrangler d1 execute --command` doesn't accept
   bind params.
-- 30s in-memory query cache so click-around doesn't re-hit remote D1.
+- One wrangler process per view: `runQueries([...])` sends every statement
+  in one `--command`. Each wrangler start costs ~0.6s of CPU and ~230 MB, so
+  don't go back to one call per query. `stats.mjs` works the same way.
+- 30s in-memory query cache so click-around doesn't re-hit remote D1. Time
+  cutoffs are rounded to 30s (`queryNow()`) because the SQL is the cache key.
 - **Wrangler invocation:** the server runs
   `node node_modules/wrangler/bin/wrangler.js` directly, *not* `npx
   wrangler`. The `.bin/wrangler` shim is installed as a regular file
@@ -844,6 +926,23 @@ yourself wanting that, stop and ask the user first.
   CLI, any direct `curl`/`fetch`, and the e2e script must send a UA
   (we use `htmlbin-cli/<version>`). Local `wrangler dev` doesn't sit
   behind that ruleset so it only bites against `htmlbin.dev` itself.
+
+## Edge caching
+
+`[cache] enabled = true` in `wrangler.toml` puts Workers Cache in front of the
+Worker, so a cacheable GET/HEAD is answered without running any of our code.
+Rules, enforced by middleware in `src/index.ts`:
+
+- **Opt-in.** A response without `Cache-Control` gets `private, no-store`.
+  Cloudflare's own default would keep it for 2 hours.
+- **Public `/p/*` responses are stored for 60s** and tagged `drop-<slug>`.
+  Anything that changes a drop must call `purgeDrop()` (`src/edge-cache.ts`)
+  before responding. Purges can be rate-limited, so 60s is the worst case for
+  a stale copy, including right after a passcode is set. Don't raise the TTL
+  without revisiting that.
+- `view_count` is a lower bound: views served from cache aren't counted.
+- A URL that picks its body from a request header needs `Vary`.
+- Every deploy starts with an empty cache, so no purge is needed for copy edits.
 
 ## Observability (Sentry)
 
@@ -916,7 +1015,13 @@ src/
   db.ts             ─ D1 helpers + rate limiter
   writes.ts         ─ statements the write path batches: limits, version claims, delete notes
   discoverability.ts─ robots.txt, llms.txt, sitemap, agent-card, openapi, api-catalog
+  live.ts           ─ answers, data sources, stored keys, cron
+  upstream.ts       ─ the only code that calls third-party APIs
+  mock-upstream.ts  ─ fake API for dev-mock and e2e
+  page-script.ts    ─ /page.js helper for published pages
+  edge-cache.ts     ─ per-drop cache tag + purge
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
+  sandbox.ts        ─ sandbox policy for published pages (viewer iframe + raw CSP)
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)
   types.ts          ─ shared types
   views/
@@ -935,6 +1040,7 @@ patterns/           ─ human-browsable canonical pattern markdown — source of
   pr-explainer.md       ─ "explain this PR / summarize this diff"
   summary-roundup.md    ─ discussion summaries, weekly status, incident timelines
   plan-spec-explainer.md─ plan.md / spec.md publishing
+  review-page.md        ─ ask people for a decision, collect answers
   session-explainer.md  ─ agent session writeups — problem, approach, dead ends
   session-explainer.template.html ─ required skeleton for the above (prescriptive)
   # Mirrored byte-for-byte into src/patterns.ts (wrangler .md-import gotcha).
@@ -978,6 +1084,7 @@ system works.
 - 64 KB / context per version
 - 200 versions / drop
 - 60 writes / minute / token
+- 10 passcode attempts / minute / drop / IP
 - 500 writes / day / token
 - 500 drops / account
 - 10-min TTL on verification codes
