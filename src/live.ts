@@ -14,19 +14,17 @@
 // stored copy, so traffic can't cause outside calls. A "live" source is called
 // when a visitor acts, so it carries a hard daily cap.
 
-import type { Context, Hono } from "hono";
-import type { Bindings, Drop, Variables } from "./types";
-import { decryptSecret, encryptSecret, hashToken, randomBase62, verifyUnlockToken } from "./crypto";
+import type { Bindings, Drop } from "./types";
+import { approvedTools, callConnector, CONNECTOR_NAME_RE, getConnector } from "./connectors";
+import { hashToken, randomBase62, verifyUnlockToken } from "./crypto";
 import { getDrop, rateLimit } from "./db";
 import { apiError } from "./errors";
-import { isValidSlug } from "./slug";
 import {
-  callUpstream,
-  checkUpstreamUrl,
-  UpstreamError,
-  type ParamRule,
-  type SourceConfig,
-} from "./upstream";
+  bad, getSecret, intIn, isObject, KeyLimitError, limited, parseAuth, readSecret, saveSecret, SECRET_LIMITS,
+  SECRET_NAME_RE, spend, today, writeLimited, type App, type Ctx, type SecretRow,
+} from "./live-shared";
+import { isValidSlug } from "./slug";
+import { callUpstream, checkUpstreamUrl, publicResult, UpstreamError, type ParamRule, type SourceConfig } from "./upstream";
 
 const DAY_MS = 86_400_000;
 export const RESPONSE_TTL_MS = 90 * DAY_MS;
@@ -42,25 +40,16 @@ export const LIVE_LIMITS = {
   live_daily_limit_default: 100,
   live_daily_limit_max: 1000,
   live_calls_per_minute_per_visitor: 10,
-  secrets_per_account: 20,
-  secret_daily_limit_default: 500,
-  secret_daily_limit_max: 5000,
+  ...SECRET_LIMITS,
 } as const;
 const MAX_INTERVAL_MINUTES = 1440;
 const FEEDS_PER_TICK = 40;
 
 const FIELD_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 const SOURCE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
-const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
-const HEADER_RE = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
-// Headers that change routing or framing rather than carry a key.
-const BLOCKED_HEADER_RE =
-  /^(host|cookie|connection|upgrade|expect|te|trailer|transfer-encoding|content-.*|cf-.*|x-forwarded-.*|proxy-.*)$/i;
 const KEY_PARAM_RE = /^(.*[_-])?(api_?key|key|appid|(access_?)?token|secret|password|signature)$/i;
 const FIELD_PATH_RE = /^(\[\]|[A-Za-z0-9_$-]+(\[\])?)(\.[A-Za-z0-9_$-]+(\[\])?)*$/;
 
-type Ctx = Context<{ Bindings: Bindings; Variables: Variables }>;
-type App = Hono<{ Bindings: Bindings; Variables: Variables }>;
 type SourceRow = {
   slug: string;
   name: string;
@@ -77,24 +66,17 @@ type SourceRow = {
   created_at: number;
   updated_at: number;
 };
-type SecretRow = {
-  user_id: string;
-  name: string;
-  host: string;
-  iv: string;
-  ciphertext: string;
-  daily_limit: number;
-  created_at: number;
-  updated_at: number;
-};
-
-const today = () => new Date().toISOString().slice(0, 10);
-const bad = (c: Ctx, message: string, details?: Record<string, unknown>) =>
-  apiError(c, "invalid_arg", message, 400, details);
-
 // ───────────────────────────────────────────────────────────────────────
 // Owner API. Registered on apiRoutes, whose /drops/* auth already applies.
 // ───────────────────────────────────────────────────────────────────────
+
+// Connector data comes from someone's private account, so a page anyone can
+// open has to say `public: true`. Checked again on every read, because a
+// passcode can be removed later.
+const NEEDS_PASSCODE =
+  "Set a passcode on this drop first, or add `public: true` if anyone with the link may see this data.";
+const needsPasscode = (drop: Drop, config: SourceConfig) =>
+  !!config.mcp && !config.public && !drop.password_hash;
 
 async function ownDrop(c: Ctx): Promise<Drop | Response> {
   const slug = c.req.param("slug") ?? "";
@@ -105,16 +87,6 @@ async function ownDrop(c: Ctx): Promise<Drop | Response> {
   if (drop.user_id !== c.get("user").id)
     return apiError(c, "forbidden", "This drop belongs to another user.", 403);
   return drop;
-}
-
-async function writeLimited(c: Ctx): Promise<Response | null> {
-  const rl = await rateLimit(c.env.DB, `write:${c.get("user").id}`, 60, 60_000);
-  return rl.ok ? null : limited(c, "Write rate limit exceeded (60/min).", rl.retryAfter);
-}
-
-function limited(c: Ctx, message: string, retryAfter: number) {
-  c.header("Retry-After", String(retryAfter));
-  return apiError(c, "rate_limited", message, 429, { retry_after_seconds: retryAfter });
 }
 
 export function registerLiveApi(api: App) {
@@ -203,7 +175,20 @@ export function registerLiveApi(api: App) {
     const parsed = parseSource(body as Record<string, unknown>, c.env);
     if (typeof parsed === "string") return bad(c, parsed);
 
-    const { auth } = parsed.config;
+    const { auth, mcp } = parsed.config;
+    if (mcp) {
+      const connector = await getConnector(c.env.DB, drop.user_id, mcp.connector);
+      if (!connector) return bad(c, `No connector named ${mcp.connector}. Start one with POST /api/connect.`);
+      const tool = approvedTools(connector).find((t) => t.name === mcp.tool);
+      if (!tool) return bad(c, `The owner hasn't approved ${mcp.tool} on ${mcp.connector}.`);
+      // Visitors must never be able to set off, or steer, a tool that may
+      // change something.
+      if (!tool.read_only && parsed.mode !== "feed")
+        return bad(c, `${mcp.tool} isn't marked read-only, so it can only run as a feed.`);
+      if (needsPasscode(drop, parsed.config))
+        return bad(c, NEEDS_PASSCODE);
+      parsed.url = connector.url;
+    }
     if (auth) {
       const secret = await getSecret(c.env.DB, drop.user_id, auth.secret);
       if (!secret) return bad(c, `No stored key named ${auth.secret}.`);
@@ -290,41 +275,11 @@ export function registerLiveApi(api: App) {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object")
       return apiError(c, "invalid_json", "Request body must be JSON.", 400);
-    const { value, host } = body;
-    if (typeof value !== "string" || !/^[\x21-\x7e]{8,4096}$/.test(value))
-      return bad(c, "`value` must be 8-4096 printable characters with no spaces.");
-    if (typeof host !== "string") return bad(c, "`host` is required, e.g. api.example.com.");
-    const problem = checkUpstreamUrl(`https://${host}/`, c.env);
-    if (problem || new URL(`https://${host}/`).hostname !== host)
-      return bad(c, "`host` must be a lowercase public host name with no path.");
-    const dailyLimit = intIn(
-      body.daily_limit, 1, LIVE_LIMITS.secret_daily_limit_max, LIVE_LIMITS.secret_daily_limit_default
-    );
-    if (dailyLimit === null)
-      return bad(c, `\`daily_limit\` must be 1-${LIVE_LIMITS.secret_daily_limit_max}.`);
-
-    const existing = await getSecret(c.env.DB, userId, name);
-    if (!existing) {
-      const n = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM secrets WHERE user_id = ?`)
-        .bind(userId)
-        .first<{ n: number }>();
-      if ((n?.n ?? 0) >= LIVE_LIMITS.secrets_per_account)
-        return apiError(
-          c, "quota_exceeded", `An account can store ${LIVE_LIMITS.secrets_per_account} keys.`, 429,
-          { max: LIVE_LIMITS.secrets_per_account }
-        );
-    }
-    const enc = await encryptSecret(value, secretContext(userId, name, host), c.env.TOKEN_PEPPER);
-    const now = Date.now();
-    await c.env.DB.prepare(
-      `INSERT INTO secrets (user_id, name, host, iv, ciphertext, daily_limit, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(user_id, name) DO UPDATE SET host = excluded.host, iv = excluded.iv,
-         ciphertext = excluded.ciphertext, daily_limit = excluded.daily_limit,
-         updated_at = excluded.updated_at`
-    )
-      .bind(userId, name, host, enc.iv, enc.ciphertext, dailyLimit, now, now)
-      .run();
+    const problem = await saveSecret(c.env, userId, name, body);
+    if (problem)
+      return problem.code === "quota_exceeded"
+        ? apiError(c, problem.code, problem.message, 429, { max: SECRET_LIMITS.secrets_per_account })
+        : bad(c, problem.message);
     return c.json(serializeSecret((await getSecret(c.env.DB, userId, name))!));
   });
 
@@ -338,11 +293,13 @@ export function registerLiveApi(api: App) {
 }
 
 function serializeSource(s: SourceRow) {
+  const { mcp, ...config } = JSON.parse(s.config) as SourceConfig;
   return {
     name: s.name,
     mode: s.mode,
     url: s.url,
-    ...(JSON.parse(s.config) as SourceConfig),
+    ...config,
+    ...mcp,
     interval_minutes: s.interval_minutes,
     daily_limit: s.daily_limit,
     data: s.data === null ? null : JSON.parse(s.data),
@@ -366,11 +323,6 @@ const serializeSecret = (s: SecretRow) => ({
 // Validation
 // ───────────────────────────────────────────────────────────────────────
 
-function intIn(v: unknown, min: number, max: number, fallback: number): number | null {
-  if (v === undefined) return fallback;
-  return typeof v === "number" && Number.isInteger(v) && v >= min && v <= max ? v : null;
-}
-
 type ParsedSource = {
   mode: "feed" | "live";
   url: string;
@@ -379,15 +331,16 @@ type ParsedSource = {
   daily_limit: number | null;
 };
 
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  !!v && typeof v === "object" && !Array.isArray(v);
-
 // Returns a problem string on bad input.
 function parseSource(b: Record<string, unknown>, env: Bindings): ParsedSource | string {
-  const known = ["mode", "url", "auth", "fields", "params", "interval_minutes", "daily_limit"];
+  const known = [
+    "mode", "fields", "params", "interval_minutes", "daily_limit",
+    ...(b.connector === undefined ? ["url", "auth"] : ["connector", "tool", "arguments", "public"]),
+  ];
   const extra = Object.keys(b).filter((k) => !known.includes(k));
   if (extra.length) return `Unknown field: ${extra[0]!.slice(0, 40)}. Sources are read with GET only.`;
   if (b.mode !== "feed" && b.mode !== "live") return "`mode` must be 'feed' or 'live'.";
+  if (b.connector !== undefined) return parseConnectorSource(b);
   if (typeof b.url !== "string" || b.url.length > 2000) return "`url` is required (max 2000 chars).";
   const problem = checkUpstreamUrl(b.url, env);
   if (problem) return problem;
@@ -399,18 +352,33 @@ function parseSource(b: Record<string, unknown>, env: Bindings): ParsedSource | 
   const config: SourceConfig = {};
 
   if (b.auth !== undefined) {
-    if (!isObject(b.auth)) return "`auth` must be an object.";
-    const { secret, header, prefix } = b.auth;
-    if (typeof secret !== "string" || !SECRET_NAME_RE.test(secret))
-      return "`auth.secret` must name a stored key.";
-    const h = header ?? "Authorization";
-    if (typeof h !== "string" || !HEADER_RE.test(h) || BLOCKED_HEADER_RE.test(h))
-      return "`auth.header` is not allowed.";
-    const p = prefix ?? (header === undefined ? "Bearer " : "");
-    if (typeof p !== "string" || !/^[\x20-\x7e]{0,32}$/.test(p)) return "`auth.prefix` is not valid.";
-    config.auth = { secret, header: h, prefix: p };
+    const auth = parseAuth(b.auth);
+    if (typeof auth === "string") return auth;
+    config.auth = auth;
   }
 
+  return parseReading(b, url.href, config, url.searchParams);
+}
+
+// A source that calls one tool on a connector, with arguments the owner fixed.
+function parseConnectorSource(b: Record<string, unknown>): ParsedSource | string {
+  if (typeof b.connector !== "string" || !CONNECTOR_NAME_RE.test(b.connector))
+    return "`connector` must name one of your connectors.";
+  if (typeof b.tool !== "string" || !b.tool || b.tool.length > 128) return "`tool` is required.";
+  const args = b.arguments ?? {};
+  if (!isObject(args) || JSON.stringify(args).length > 16_384)
+    return "`arguments` must be an object of at most 16 KB.";
+  if (b.public !== undefined && typeof b.public !== "boolean") return "`public` must be true or false.";
+  const config: SourceConfig = { mcp: { connector: b.connector, tool: b.tool, arguments: args } };
+  if (b.public) config.public = true;
+  return parseReading(b, "", config, new Map(Object.entries(args)));
+}
+
+// What both kinds share: which fields visitors see, what they may fill in,
+// and how often it runs. `fixed` holds the names the owner already set.
+function parseReading(
+  b: Record<string, unknown>, url: string, config: SourceConfig, fixed: { has(k: string): boolean }
+): ParsedSource | string {
   if (b.fields !== undefined) {
     if (
       !Array.isArray(b.fields) || b.fields.length < 1 || b.fields.length > 50 ||
@@ -418,10 +386,10 @@ function parseSource(b: Record<string, unknown>, env: Bindings): ParsedSource | 
     )
       return "`fields` must be 1-50 paths such as `name` or `items[].title`.";
     config.fields = b.fields as string[];
-  } else if (config.auth) {
+  } else if (config.auth || config.mcp) {
     // Anyone with the link sees the result, so a keyed source must say what
     // it publishes.
-    return "`fields` is required when a source uses a key. List what visitors may see.";
+    return "`fields` is required when a source uses a key or a connector. List what visitors may see.";
   }
 
   if (b.mode === "feed") {
@@ -432,7 +400,7 @@ function parseSource(b: Record<string, unknown>, env: Bindings): ParsedSource | 
     );
     if (interval === null)
       return `\`interval_minutes\` must be ${LIVE_LIMITS.feed_min_interval_minutes}-${MAX_INTERVAL_MINUTES}.`;
-    return { mode: "feed", url: url.href, config, interval_minutes: interval, daily_limit: null };
+    return { mode: "feed", url, config, interval_minutes: interval, daily_limit: null };
   }
 
   if (b.interval_minutes !== undefined) return "`interval_minutes` only applies to feeds.";
@@ -442,7 +410,7 @@ function parseSource(b: Record<string, unknown>, env: Bindings): ParsedSource | 
     const params: Record<string, ParamRule> = {};
     for (const [k, rule] of Object.entries(b.params)) {
       if (!FIELD_RE.test(k)) return "A name in `params` is not valid.";
-      if (url.searchParams.has(k))
+      if (fixed.has(k))
         return `\`params.${k}\` would override a fixed value.`;
       if (!isObject(rule)) return `\`params.${k}\` must be an object.`;
       const max = intIn(rule.max_length, 1, 500, 100);
@@ -455,7 +423,7 @@ function parseSource(b: Record<string, unknown>, env: Bindings): ParsedSource | 
     b.daily_limit, 1, LIVE_LIMITS.live_daily_limit_max, LIVE_LIMITS.live_daily_limit_default
   );
   if (daily === null) return `\`daily_limit\` must be 1-${LIVE_LIMITS.live_daily_limit_max}.`;
-  return { mode: "live", url: url.href, config, interval_minutes: null, daily_limit: daily };
+  return { mode: "live", url, config, interval_minutes: null, daily_limit: daily };
 }
 
 // A response is a flat map of short values: enough for any form, and nothing
@@ -558,6 +526,10 @@ export function registerVisitorRoutes(app: App) {
     const source = await getSource(c.env.DB, drop.slug, c.req.param("name"));
     if (!source) return apiError(c, "not_found", "This page has no source with that name.", 404);
 
+    const config = JSON.parse(source.config) as SourceConfig;
+    if (needsPasscode(drop, config))
+      return apiError(c, "forbidden", "This page's owner needs to set a passcode before it can show this data.", 403);
+
     if (source.mode === "feed") {
       if (source.data === null)
         return apiError(c, "upstream_failed", "This data isn't available yet.", 502);
@@ -569,7 +541,6 @@ export function registerVisitorRoutes(app: App) {
     if (c.req.header("X-Htmlbin-Active") !== "1")
       return apiError(c, "needs_click", "Click or type on the page first.", 403);
 
-    const config = JSON.parse(source.config) as SourceConfig;
     const params: Record<string, string> = {};
     for (const [k, v] of Object.entries(c.req.query())) {
       const rule = config.params && Object.hasOwn(config.params, k) ? config.params[k] : undefined;
@@ -588,11 +559,7 @@ export function registerVisitorRoutes(app: App) {
     if (!(await spend(c.env.DB, `source:${drop.slug}:${source.name}`, source.daily_limit!)))
       return overDaily(c, "This page has reached its daily limit.");
     try {
-      const secret = await openSecret(c.env, drop.user_id, source, config);
-      return c.json({
-        data: await callUpstream(c.env, { url: source.url, config }, params, secret),
-        fetched_at: Date.now(),
-      });
+      return c.json({ data: await readSource(c.env, drop.user_id, source, params), fetched_at: Date.now() });
     } catch (e) {
       if (e instanceof KeyLimitError) return overDaily(c, e.message);
       if (e instanceof UpstreamError) return apiError(c, "upstream_failed", e.message, 502);
@@ -611,59 +578,32 @@ function overDaily(c: Ctx, message: string) {
 // Feeds, keys and caps
 // ───────────────────────────────────────────────────────────────────────
 
-class KeyLimitError extends UpstreamError {}
-
-const secretContext = (userId: string, name: string, host: string) => `${userId}|${name}|${host}`;
-
 const getSource = (db: D1Database, slug: string, name: string) =>
   db.prepare(`SELECT * FROM sources WHERE slug = ? AND name = ?`).bind(slug, name).first<SourceRow>();
 
-const getSecret = (db: D1Database, userId: string, name: string) =>
-  db.prepare(`SELECT * FROM secrets WHERE user_id = ? AND name = ?`).bind(userId, name).first<SecretRow>();
-
-// Take one unit from today's allowance. A single statement, so concurrent
-// calls can't pass the limit. False means the cap is reached.
-async function spend(db: D1Database, bucket: string, limit: number): Promise<boolean> {
-  const row = await db
-    .prepare(
-      `INSERT INTO usage_counts (bucket, day, count) VALUES (?, ?, 1)
-       ON CONFLICT(bucket, day) DO UPDATE SET count = count + 1 WHERE count < ?
-       RETURNING count`
-    )
-    .bind(bucket, today(), limit)
-    .first<{ count: number }>();
-  return row !== null;
-}
-
-async function openSecret(
-  env: Bindings,
-  userId: string,
-  source: SourceRow,
-  config: SourceConfig
-): Promise<string | null> {
-  if (!config.auth) return null;
-  const row = await getSecret(env.DB, userId, config.auth.secret);
-  if (!row) throw new UpstreamError("This source's key is missing.");
-  // The key may have been re-saved for another host since.
-  if (row.host !== new URL(source.url).hostname)
-    throw new UpstreamError("This source's key belongs to another host.");
-  if (!(await spend(env.DB, `secret:${userId}:${row.name}`, row.daily_limit)))
-    throw new KeyLimitError("This page's key has reached its daily limit.");
-  try {
-    return await decryptSecret(row, secretContext(userId, row.name, row.host), env.TOKEN_PEPPER);
-  } catch {
-    throw new UpstreamError("This source's key could not be read. Save it again.");
+// Call out for a source and keep only what visitors may see.
+async function readSource(
+  env: Bindings, userId: string, s: SourceRow, params: Record<string, string>
+): Promise<unknown> {
+  const config = JSON.parse(s.config) as SourceConfig;
+  if (config.mcp) {
+    const { connector, tool, arguments: args } = config.mcp;
+    // Fixed arguments win, whatever a visitor sends.
+    const data = await callConnector(env, userId, connector, tool, { ...params, ...args }, s.mode === "live");
+    return publicResult(data, config.fields);
   }
+  const secret = config.auth
+    ? await readSecret(env, userId, config.auth.secret, new URL(s.url).hostname)
+    : null;
+  return callUpstream(env, { url: s.url, config }, params, secret);
 }
 
 async function refreshFeed(env: Bindings, s: SourceRow, userId: string): Promise<void> {
-  const config = JSON.parse(s.config) as SourceConfig;
   const now = Date.now();
   // Only write if the source hasn't been replaced while the call was running.
   const where = `WHERE slug = ? AND name = ? AND updated_at = ?`;
   try {
-    const secret = await openSecret(env, userId, s, config);
-    const data = await callUpstream(env, { url: s.url, config }, {}, secret);
+    const data = await readSource(env, userId, s, {});
     await env.DB.prepare(
       `UPDATE sources SET data = ?, fetched_at = ?, last_error = NULL, failures = 0,
               next_run_at = ? ${where}`
@@ -708,6 +648,7 @@ export async function runSchedule(env: Bindings): Promise<void> {
   await env.DB.batch([
     env.DB.prepare(`DELETE FROM responses WHERE created_at <= ?`).bind(now - RESPONSE_TTL_MS),
     env.DB.prepare(`DELETE FROM usage_counts WHERE day < ?`).bind(today()),
+    env.DB.prepare(`DELETE FROM connect_requests WHERE expires_at < ?`).bind(now - DAY_MS),
     // Visitor limit buckets are per person, so clear them once they're stale.
     env.DB.prepare(
       `DELETE FROM rate_limits WHERE (bucket LIKE 'resp:%' OR bucket LIKE 'live:%') AND window_start < ?`

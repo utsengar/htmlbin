@@ -418,7 +418,7 @@ Rules to keep:
   it. Visitors can never read answers back.
 - **The viewer shows where answers go** and refuses to send if it was rendered
   without that notice. It also needs a click, so a page can't send on load.
-- The human enters keys in their own terminal, not in chat. No key UI (rule 4).
+- The human enters keys on a one-time `/connect` page, never in chat. See below.
 
 Feeds run from the `[triggers]` cron every 5 minutes, at most 40 per run.
 `wrangler versions upload` doesn't apply triggers, so **previews never run
@@ -434,6 +434,51 @@ Local tests can't reach real APIs, so under the `dev-mock` sentinel the host
 Not built: a public report link, a separate domain for published pages, `POST`
 sources (so no AI chat), and CLI commands. The new error codes need mirroring
 in the CLI repo.
+
+## Connectors (MCP servers a page can read)
+
+`src/connectors.ts` has the API and the `/connect/:code` pages, `src/mcp.ts` the
+MCP and OAuth client. A source names a connector and one tool instead of a URL.
+
+**Documented exception to rule 4:** `/connect/:code` is a page a human uses. It
+exists for 15 minutes, only after their agent asked, and does one thing. There is
+no list of connections and no settings page. Listing and removing go through the
+API. Don't grow it into an account page.
+
+Rules to keep:
+
+- **The link isn't proof.** The browser must sign in with GitHub as the account
+  that asked. Without that, anyone could send you their link and collect your
+  sign-in. Every POST also checks the cookie and `Origin`.
+- **It is the owner's connection.** Visitors all see the same owner-chosen
+  `fields`. Letting visitors use their own sign-in would hand their data to a
+  page that can send it anywhere, so pages would have to be locked down first.
+- **Only ticked tools run**, checked on every call. A tool the server doesn't
+  mark read-only is feed-only, so a visitor can never set it off. The mark is the
+  server's own claim.
+- **The drop needs a passcode or `public: true`**, checked on save and on read.
+- Tokens are encrypted and bound to owner, name and URL. Refresh tokens often
+  work once, so one request renews while others wait (`refresh_until`).
+- Changing `TOKEN_PEPPER` makes every stored key and connection unreadable.
+
+Tests use the fake servers in `src/mock-mcp.ts`.
+
+## Git copies
+
+`src/git.ts` serves `/p/:slug.git` to the owner. The storage binding (`ARTIFACTS`)
+can't write files, so we build small packs and push them.
+
+- **`versions` + KV stay the source of truth.** The repo is a copy, made on first
+  clone and synced on each one, so publishing does no git work.
+- **Commits are reproducible** (fixed author, version's own date). Changing the
+  commit format changes every hash and breaks existing clones.
+- **Deleting a version or drop deletes the repo**, or its history would keep the
+  removed page. The next clone rebuilds it.
+- A push is checked after storage accepts it, then main is moved back if the page
+  is missing or too big. A push never overwrites a version it hasn't seen.
+- The storage address never reaches the client. User-facing copy says "git".
+
+Apply `migrations/0004-connectors-and-git.sql` before deploying.
 
 ## Passcode (soft share gate)
 
@@ -969,6 +1014,9 @@ URLs work without any DSN.
   `Sentry.withSentry(...)` from `@sentry/cloudflare`. `tracesSampleRate:
   0.1` (10% performance traces). `sendDefaultPii: false`. DSN read from
   `env.SENTRY_DSN` at request time.
+  Options live in `src/monitoring.ts`, which keeps headers, bodies, query
+  strings and one-time codes out of every event. The SDK sends them by
+  default even with `sendDefaultPii: false`, so check again after upgrading it.
 - **Browser:** `/sentry.js` is a Worker-served loader. When DSN is set,
   it injects Sentry's CDN script (`js.sentry-cdn.com/<publicKey>.min.js`)
   and runs `Sentry.init`. When unset, returns a no-op comment so the
@@ -1031,11 +1079,17 @@ src/
   writes.ts         ─ statements the write path batches: limits, version claims, delete notes
   discoverability.ts─ robots.txt, llms.txt, sitemap, agent-card, openapi, api-catalog
   live.ts           ─ answers, data sources, stored keys, cron
+  connectors.ts     ─ /api/connect*, /connect/:code pages, calls to approved tools
+  mcp.ts            ─ MCP client + OAuth sign-in
+  mock-mcp.ts       ─ fake MCP servers for dev-mock and e2e
+  live-shared.ts    ─ stored keys, caps and checks used by live.ts + connectors.ts
+  git.ts            ─ /p/:slug.git clone and push
   upstream.ts       ─ the only code that calls third-party APIs
   mock-upstream.ts  ─ fake API for dev-mock and e2e
   page-script.ts    ─ /page.js helper for published pages
   edge-cache.ts     ─ per-drop cache tag + purge
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
+  monitoring.ts     ─ what error monitoring may see
   sandbox.ts        ─ sandbox policy for published pages (viewer iframe + raw CSP)
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)
   types.ts          ─ shared types
@@ -1046,6 +1100,7 @@ src/
     og-png.ts       ─ satori + resvg-wasm PNG renderer (landing + per-drop)
     landing.ts      ─ /
     verify.ts       ─ /verify — GitHub sign-in, then approve or decline
+    connect.ts      ─ /connect/:code — one-time page to connect a server or type a key
     viewer.ts       ─ /p/:slug viewer + passcode gate (soft share gate, not encryption)
 
 skills/
@@ -1069,6 +1124,7 @@ wrangler.toml       ─ Cloudflare config (Worker name, D1, KV, AI, [[rules]] Co
 scripts/
   setup.mjs         ─ provisions D1 + KV, applies schema, sets pepper
   agent-e2e.sh      ─ full functional test
+  connect-e2e.sh    ─ connectors and git, with fake servers and a real git client
   stats.mjs         ─ text-based stats snapshot (npm run stats)
   dashboard/        ─ local-only operator web UI (npm run dashboard)
     server.mjs        ─ http server + wrangler subprocess proxy

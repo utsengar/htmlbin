@@ -1,11 +1,15 @@
 // A stand-in third-party API for local development and the e2e script, which
-// can't reach a real one. callUpstream() only routes here when
+// can't reach a real one. safeFetch() only routes here when
 // GITHUB_CLIENT_ID is the "dev-mock" sentinel, so production never does.
 
-export const MOCK_HOST = "api.mock.test";
+import { mockMcp } from "./mock-mcp";
 
-export function mockUpstream(req: Request): Response {
+export const MOCK_SUFFIX = ".mock.test";
+
+export async function mockUpstream(req: Request): Promise<Response> {
   const url = new URL(req.url);
+  if (url.hostname !== "api.mock.test")
+    return (await mockMcp(req)) ?? new Response("{}", { status: 404 });
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status });
   switch (url.pathname) {

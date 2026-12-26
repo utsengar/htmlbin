@@ -23,8 +23,10 @@ import {
   unfinishedDelete,
 } from "./writes";
 import { apiError } from "./errors";
+import { registerConnectorApi } from "./connectors";
 import { registerLiveApi } from "./live";
 import { purgeDrop } from "./edge-cache";
+import { deleteRepo } from "./git";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_TITLE = 200;
@@ -62,8 +64,11 @@ apiRoutes.use("/me", authMiddleware);
 apiRoutes.use("/tokens/*", authMiddleware);
 apiRoutes.use("/secrets", authMiddleware);
 apiRoutes.use("/secrets/*", authMiddleware);
+apiRoutes.use("/connect/*", authMiddleware);
+apiRoutes.use("/connectors/*", authMiddleware);
 
 registerLiveApi(apiRoutes);
+registerConnectorApi(apiRoutes);
 
 // ───────────────────────────────────────────────────────────────────────
 // /api/me — caller's identity, with token + drop count
@@ -570,6 +575,9 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
   if (!isValidSlug(slug) || !Number.isFinite(n) || n < 1)
     return apiError(c, "invalid_arg", "Slug or version is malformed.", 400);
 
+  // The git copy first: its history would still hold the deleted page. If the
+  // delete is refused below, the next clone just builds it again.
+  await deleteRepo(c.env, slug, user.id);
   const now = Date.now();
   const dropRow = c.env.DB.prepare(`SELECT * FROM drops WHERE slug = ?`).bind(slug);
   const results = await c.env.DB.batch<any>([
@@ -593,6 +601,8 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
       409
     );
 
+  // Again, in case someone cloned while the version was being removed.
+  await deleteRepo(c.env, slug, user.id);
   await purgeDrop(slug);
   // The version is already gone for every reader. Its number is free again only
   // once its body is surely gone; if this fails, deleting the drop removes it.
@@ -738,6 +748,7 @@ async function deleteBodies(
     console.error("drop bodies left to delete", slug, failed.reason);
     return;
   }
+  await deleteRepo(env, slug); // keeps the note if it fails
   await bodiesDeleted(env.DB, slug).run();
 }
 

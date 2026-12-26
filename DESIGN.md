@@ -377,6 +377,10 @@ A real drop, live in an iframe, above the fold.
   matched `button.primary`
 - Errors: red-tinted background with a 3px red left border, mono 14px
 
+- `/connect/:code` reuses `/verify`'s form. Its tool list is hairline-separated
+  rows with a real checkbox. "may change things" is red, "reads" is not.
+  Approve is the filled button and Decline is outlined
+
 ### 5.6 Footer (`footer.tail`)
 
 Two-column mono row at 11.5px in `--ink-soft`:

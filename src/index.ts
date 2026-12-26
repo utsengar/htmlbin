@@ -28,8 +28,12 @@ import {
 import { STYLES_CSS, STYLE_INLINE } from "./styles";
 import { getFont } from "./fonts";
 import { injectMobileSafetyNet } from "./safety-net";
+import { monitoringOptions } from "./monitoring";
 import { RAW_CSP } from "./sandbox";
 import { registerVisitorRoutes, runSchedule } from "./live";
+import { registerConnectPages } from "./connectors";
+import { registerGitRoutes } from "./git";
+import { CLIENT_DOC_PATH, clientDocument } from "./mcp";
 import { PAGE_SCRIPT } from "./page-script";
 import {
   signUnlockToken,
@@ -83,7 +87,8 @@ app.use("*", async (c, next) => {
     "max-age=31536000; includeSubDomains; preload"
   );
   c.res.headers.set("X-Content-Type-Options", "nosniff");
-  c.res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (!c.res.headers.has("referrer-policy"))
+    c.res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   c.res.headers.set(
     "Permissions-Policy",
     "geolocation=(), camera=(), microphone=(), payment=(), usb=()"
@@ -862,6 +867,14 @@ app.on(["GET", "HEAD"], "/p/:slug/raw", async (c) => {
 
 // ----- Live pages -----------------------------------------------------------
 registerVisitorRoutes(app);
+registerConnectPages(app);
+registerGitRoutes(app);
+
+// Who we are, for services that look an app up by URL during sign-in.
+app.on(["GET", "HEAD"], CLIENT_DOC_PATH, (c) => {
+  c.header("Cache-Control", "public, max-age=3600");
+  return c.json(clientDocument(c.env.PUBLIC_URL));
+});
 
 app.on(["GET", "HEAD"], "/page.js", (c) =>
   c.body(PAGE_SCRIPT, 200, {
@@ -936,10 +949,6 @@ const handler: ExportedHandler<Bindings> = {
 };
 
 export default Sentry.withSentry(
-  (env: Bindings) => ({
-    dsn: env.SENTRY_DSN,
-    tracesSampleRate: 0.1,
-    sendDefaultPii: false,
-  }),
+  (env: Bindings) => monitoringOptions(env.SENTRY_DSN),
   handler,
 );
