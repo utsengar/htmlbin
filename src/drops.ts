@@ -567,7 +567,7 @@ apiRoutes.on(["GET", "HEAD"], "/drops/:slug/versions", async (c) => {
     versions.map((v) => ({
       version: v.version,
       size_bytes: v.size_bytes,
-      has_context: !!v.context,
+      has_context: v.has_context,
       created_at: v.created_at,
       is_latest: v.version === drop.latest_version,
     }))

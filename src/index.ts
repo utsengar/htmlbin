@@ -674,7 +674,10 @@ app.on(["GET", "HEAD"], "/p/:slug", async (c) => {
     }
   }
 
-  const versions = await listVersions(c.env.DB, slug);
+  // The passcode gate shows no version info, so skip the query for it.
+  const versions = unlocked
+    ? await listVersions(c.env.DB, slug, viewVersion)
+    : [];
 
   c.executionCtx.waitUntil(bumpViewCount(c.env.DB, slug));
 
@@ -692,13 +695,7 @@ app.on(["GET", "HEAD"], "/p/:slug", async (c) => {
     viewerPage(c.env, drop, {
       locked,
       unlocked,
-      versions: versions.map((v) => ({
-        version: v.version,
-        size_bytes: v.size_bytes,
-        has_context: !!v.context,
-        context: v.context,
-        created_at: v.created_at,
-      })),
+      versions,
       viewVersion,
       authorLogin: drop.author_login,
     })
