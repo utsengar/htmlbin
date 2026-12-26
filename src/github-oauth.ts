@@ -53,6 +53,12 @@ import { approvePage, declinedPage, verifyPage } from "./views/verify";
 
 const DEV_MOCK = "dev-mock";
 
+// Workers' fetch has no default timeout, so a GitHub that accepts and never
+// answers would hang the sign-in page. Per call, covering headers and body.
+// GitHub documents ending REST API requests at 10 s; we allow the token
+// exchange the same.
+const GITHUB_TIMEOUT_MS = 10_000;
+
 export const githubOAuthRoutes = new Hono<{
   Bindings: Bindings;
   Variables: Variables;
@@ -357,6 +363,7 @@ async function exchangeCode(
       code,
       redirect_uri: redirectUri,
     }),
+    signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
   });
   const text = await res.text();
   let json: any;
@@ -383,6 +390,7 @@ async function fetchGitHubUser(
       Accept: "application/vnd.github+json",
       "User-Agent": "htmlbin-oauth",
     },
+    signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
   });
   if (!res.ok) {
     throw new Error(`github /user returned ${res.status}`);

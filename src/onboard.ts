@@ -152,6 +152,12 @@ export function buildOnboardJson(publicUrl: string): object {
         metadata: "object (optional, ≤10 keys; flat string→string. Owner-side tag bag for lookup via GET /api/drops?metadata.k=v. Not exposed on /p/.)",
         responses_enabled: "boolean (optional, default false; let visitors send answers from the page — see live_pages)",
       },
+      from_file: {
+        description:
+          "Default way to send `html`: the page lives in a local file and the command names the file, so its text is never retyped. Other body fields go in the same jq object. `body_without_jq` stands in for the jq half where jq 1.6+ is missing.",
+        command: `jq -n --arg title "My page" --rawfile html page.html '{title: $title, html: $html}' | ${upload("POST", `${publicUrl}/api/drops`)}`,
+        body_without_jq: `python3 -c 'import json, sys; print(json.dumps({"title": sys.argv[1], "html": open(sys.argv[2], encoding="utf-8", newline="").read()}))' "My page" page.html`,
+      },
       returns: "Drop (see drop_shape)",
       status: 201,
       cli: {
@@ -179,6 +185,11 @@ export function buildOnboardJson(publicUrl: string): object {
           context: "string (optional, ≤64 KB)",
           metadata: "object (optional; replaces whole metadata map — omit to leave untouched, {} to clear)",
           responses_enabled: "boolean (optional; omit to leave untouched)",
+        },
+        from_file: {
+          description:
+            "Default way to revise a page: change only the affected lines in the local file, then upload the file.",
+          command: `jq -n --rawfile html page.html '{html: $html}' | ${upload("PUT", `${publicUrl}/api/drops/<slug>`)}`,
         },
         returns: "Drop (with bumped latest_version)",
         note:
@@ -453,6 +464,12 @@ export function buildOnboardJson(publicUrl: string): object {
   };
 }
 
+// The curl half of the from-file recipes. Reads the JSON body on stdin, so the
+// page is never a shell argument (those cap out around 128 KB on Linux).
+function upload(method: "POST" | "PUT", url: string): string {
+  return `curl -sS -X ${method} "${url}" -H "Authorization: Bearer $(cat .htmlbin/token)" -H "Content-Type: application/json" --data-binary @-`;
+}
+
 export function buildOnboardText(publicUrl: string): string {
   return `# htmlbin — Agent Protocol (markdown)
 
@@ -593,20 +610,30 @@ iframe, so it must look right standalone.
 
 ## Step 3: Upload (creates v1)
 
-\`\`\`bash
-cat > /tmp/htmlbin.html <<'HTMLEOF'
-<!doctype html>
-<html>...</html>
-HTMLEOF
+Write the page to a file, edit the file, upload the file. The HTML never
+goes in the command, so a one-line edit costs one line, not the whole page.
 
+Write the HTML to \`page.html\`, then:
+
+\`\`\`bash
 jq -n --arg title "My Prototype" \\
        --arg description "What this is showing" \\
-       --rawfile html /tmp/htmlbin.html \\
+       --rawfile html page.html \\
        '{title:$title, description:$description, html:$html}' \\
-| curl -s -X POST ${publicUrl}/api/drops \\
+| curl -sS -X POST ${publicUrl}/api/drops \\
     -H "Authorization: Bearer $HTMLBIN_TOKEN" \\
-    -H "Content-Type: application/json" \\
-    -d @-
+    -H "Content-Type: application/json" --data-binary @-
+\`\`\`
+
+No \`jq\` 1.6+? Swap the first command for Python and keep the \`curl\`:
+
+\`\`\`bash
+python3 -c 'import json, sys
+html = open(sys.argv[2], encoding="utf-8", newline="").read()
+print(json.dumps({"title": sys.argv[1], "html": html}))' "My Prototype" page.html \\
+| curl -sS -X POST ${publicUrl}/api/drops \\
+    -H "Authorization: Bearer $HTMLBIN_TOKEN" \\
+    -H "Content-Type: application/json" --data-binary @-
 \`\`\`
 
 Response (HTTP 201): the full \`Drop\` object:
@@ -629,16 +656,14 @@ Print the \`url\` to the user.
 
 ## Iterating: PUT for new versions, PATCH for metadata
 
-**\`PUT /api/drops/<slug>\`** mints a new version (html required):
+**\`PUT /api/drops/<slug>\`** mints a new version (html required).
+Change the lines you need in \`page.html\`, then upload it again:
 
 \`\`\`bash
-jq -n --rawfile html /tmp/htmlbin.html \\
-       --arg context "Tweaked colors after user feedback" \\
-       '{html:$html, context:$context}' \\
-| curl -s -X PUT ${publicUrl}/api/drops/<slug> \\
+jq -n --rawfile html page.html '{html:$html}' \\
+| curl -sS -X PUT "${publicUrl}/api/drops/<slug>" \\
     -H "Authorization: Bearer $HTMLBIN_TOKEN" \\
-    -H "Content-Type: application/json" \\
-    -d @-
+    -H "Content-Type: application/json" --data-binary @-
 \`\`\`
 
 **\`PATCH /api/drops/<slug>\`** updates title/description without minting a version:
@@ -658,7 +683,7 @@ The CLI collapses both into one subcommand — \`htmlbin update <slug>\`
 dispatches PUT when \`--file\` is present, PATCH otherwise:
 
 \`\`\`bash
-htmlbin update <slug> --file /tmp/htmlbin.html      # PUT — mints v(n+1)
+htmlbin update <slug> --file ./page.html            # PUT — mints v(n+1)
 htmlbin update <slug> --title "Better title"        # PATCH — metadata only
 htmlbin update <slug> --metadata status=merged      # PATCH — replace map
 htmlbin update <slug> --clear-metadata              # PATCH — metadata = {}

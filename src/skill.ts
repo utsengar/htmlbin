@@ -203,17 +203,35 @@ same \`user_id\` automatically.
 
 All authenticated requests use \`Authorization: Bearer <token>\`.
 
+**Write the page to a file, edit the file, upload the file.** The HTML never
+goes in the command, so a one-line edit costs one line, not the whole page.
+Pasting HTML into \`-d '{…}'\` means typing the page again for every version,
+breaks on quotes, and hits the shell's argument limit at around 128 KB.
+
 ### Publish a new drop
 
+Write the HTML to \`page.html\`, then:
+
 \`\`\`bash
-curl -s -X POST https://htmlbin.dev/api/drops \\
-  -H "Authorization: Bearer $(cat .htmlbin/token)" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "title": "My page",
-    "description": "Optional subtitle",
-    "html": "<!doctype html><html>…</html>"
-  }'
+jq -n --arg title "My page" --rawfile html page.html \\
+  '{title: $title, html: $html, metadata: {kind: "spec"}}' \\
+| curl -sS -X POST https://htmlbin.dev/api/drops \\
+    -H "Authorization: Bearer $(cat .htmlbin/token)" \\
+    -H "Content-Type: application/json" --data-binary @-
+\`\`\`
+
+\`metadata\` is optional; \`description\`, \`passcode\`, and \`context\` go in the
+same object. Keep \`page.html\` — the next edit starts from it.
+
+No \`jq\` 1.6+? Swap the first command for Python and keep the \`curl\`:
+
+\`\`\`bash
+python3 -c 'import json, sys
+html = open(sys.argv[2], encoding="utf-8", newline="").read()
+print(json.dumps({"title": sys.argv[1], "html": html}))' "My page" page.html \\
+| curl -sS -X POST https://htmlbin.dev/api/drops \\
+    -H "Authorization: Bearer $(cat .htmlbin/token)" \\
+    -H "Content-Type: application/json" --data-binary @-
 \`\`\`
 
 Returns the full Drop (HTTP 201):
@@ -241,11 +259,13 @@ your drops to find them later" below).
 
 ### Update HTML — mint a new version (PUT)
 
+Change the lines you need in \`page.html\`, then upload it again:
+
 \`\`\`bash
-curl -s -X PUT "https://htmlbin.dev/api/drops/<slug>" \\
-  -H "Authorization: Bearer $(cat .htmlbin/token)" \\
-  -H "Content-Type: application/json" \\
-  -d '{ "html": "<!doctype html>…revised…" }'
+jq -n --rawfile html page.html '{html: $html}' \\
+| curl -sS -X PUT "https://htmlbin.dev/api/drops/<slug>" \\
+    -H "Authorization: Bearer $(cat .htmlbin/token)" \\
+    -H "Content-Type: application/json" --data-binary @-
 \`\`\`
 
 **PUT requires \`html\`.** The slug never changes; \`latest_version\`

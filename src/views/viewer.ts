@@ -97,7 +97,6 @@ ${STYLE_INLINE}
   }
   .vchip:hover { border-color: var(--red); color: var(--red); }
   .vchip .of { color: var(--ink-softer); margin: 0 1px; }
-  .vchip.latest::after { content: ""; }
   .vchip:not(.latest)::after {
     content: "⚠"; color: var(--red); margin-left: 2px;
   }
@@ -114,10 +113,11 @@ ${STYLE_INLINE}
   .ctx-toggle[hidden] { display: none; }
 
   .vmenu {
-    position: absolute; top: calc(100% + 4px); right: 14px;
+    position: absolute; top: calc(100% + 4px); right: 18px;
+    max-width: calc(100vw - 28px);
     background: var(--bg);
     border: 1px solid var(--rule);
-    border-radius: 6px;
+    border-radius: calc(var(--r-sm) + 6px); /* item radius + padding, so the corners stay parallel */
     box-shadow: 0 8px 24px -8px #00000018;
     min-width: 280px; max-height: 60vh; overflow: auto;
     padding: 6px;
@@ -125,25 +125,28 @@ ${STYLE_INLINE}
   }
   .vmenu.open { display: block; }
   .vmenu .v-item {
-    display: block;
+    /* Fixed columns, so dates and tags line up from row to row whether
+       or not a version carries both tags. */
+    display: grid; grid-template-columns: 4ch 1fr 40px 48px;
+    gap: 8px; align-items: center; white-space: nowrap;
     padding: 8px 10px;
-    border-radius: 4px;
+    border-radius: var(--r-sm);
     text-decoration: none;
     font-family: var(--mono); font-size: 12px;
     color: var(--ink-2);
   }
   .vmenu .v-item:hover { background: var(--bg-2); }
   .vmenu .v-item.current { background: var(--bg-2); color: var(--ink); }
-  .vmenu .v-item .num { color: var(--red); font-weight: 500; margin-right: 8px; }
+  .vmenu .v-item .num { color: var(--red); font-weight: 500; }
   .vmenu .v-item .when { color: var(--ink-softer); }
   .vmenu .v-item .latest-tag {
-    margin-left: 6px; padding: 1px 6px;
+    grid-column: 4; text-align: center; padding: 1px 0;
     background: var(--ink); color: var(--bg);
     border-radius: 3px; font-size: 9.5px; letter-spacing: 0.05em;
     text-transform: uppercase;
   }
   .vmenu .v-item .ctx-tag {
-    margin-left: 6px; padding: 1px 6px;
+    grid-column: 3; text-align: center; padding: 1px 0;
     background: var(--bg-3); color: var(--ink-soft);
     border-radius: 3px; font-size: 9.5px;
   }
@@ -174,7 +177,7 @@ ${STYLE_INLINE}
     display: flex; align-items: center; justify-content: space-between;
     gap: 12px;
   }
-  .stale-banner a { color: #6B4F0A; text-decoration: underline; }
+  .stale-banner a { color: #6B4F0A; text-decoration: underline; white-space: nowrap; }
   .stale-banner a:hover { color: var(--red); }
 
   /* UGC note — reinforces htmlbin is the host, not the author. Visible
@@ -194,6 +197,13 @@ ${STYLE_INLINE}
     text-underline-offset: 2px;
   }
   .ugc-note a:hover { color: var(--red); text-decoration-color: var(--red); }
+
+  /* .viewer-bar drops to a 14px gutter here; everything stacked with it
+     has to follow or the left edge steps in and out. */
+  @media (max-width: 720px) {
+    .stale-banner, .ugc-note, .ctx-panel { padding-left: 14px; padding-right: 14px; }
+    .vmenu { right: 14px; }
+  }
 </style>
 </head>
 <body>
@@ -234,17 +244,16 @@ ${
       : ""
   }
 </div>
+<iframe class="canvas"
+        src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
+        title="${title}"
+        sandbox="${DROP_SANDBOX}"></iframe>
 ${
   contextText
     ? /* html */ `<div class="ctx-panel" id="ctxPanel">
     <span class="ctx-label">Context for v${current}</span>${escapeHtml(contextText)}</div>`
     : ""
 }
-<iframe class="canvas"
-        src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
-        title="${title}"
-        sandbox="${DROP_SANDBOX}"
-        loading="lazy"></iframe>
 
 <script>
 (function () {
@@ -256,18 +265,20 @@ ${
   const chip = document.getElementById('vchip');
   const menu = document.getElementById('vmenu');
   if (chip && menu) {
-    versions.forEach(v => {
+    // Built on first click: formatting even one date is slow on old devices.
+    const buildMenu = () => versions.forEach(v => {
       const a = document.createElement('a');
       a.href = '/p/' + slug + (v.version === ${total} ? '' : '?v=' + v.version);
       a.className = 'v-item' + (v.version === viewing ? ' current' : '');
-      const when = new Date(v.created_at).toLocaleString();
+      const when = new Date(v.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
       a.innerHTML =
         '<span class="num">v' + v.version + '</span>' +
         '<span class="when">' + when + '</span>' +
-        (v.version === ${total} ? '<span class="latest-tag">latest</span>' : '') +
-        (v.has_context ? '<span class="ctx-tag">+ ctx</span>' : '');
+        (v.has_context ? '<span class="ctx-tag">+ ctx</span>' : '') +
+        (v.version === ${total} ? '<span class="latest-tag">latest</span>' : '');
       menu.appendChild(a);
     });
+    chip.addEventListener('click', buildMenu, { once: true });
     chip.addEventListener('click', (e) => {
       e.stopPropagation();
       menu.classList.toggle('open');
@@ -316,6 +327,12 @@ ${
   const tog = document.getElementById('ctxToggle');
   const pan = document.getElementById('ctxPanel');
   if (tog && pan) {
+    // The panel is sent after the iframe so up to 64 KB of context can't
+    // delay the drop. On first open it moves above the iframe, where it is
+    // shown and read. Never move the iframe: that reloads the drop.
+    tog.addEventListener('click', () => {
+      document.querySelector('iframe.canvas').before(pan);
+    }, { once: true });
     tog.addEventListener('click', () => {
       pan.classList.toggle('open');
       tog.classList.toggle('open');

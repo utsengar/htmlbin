@@ -121,6 +121,10 @@ CSS edit, so the edge cache busts on deploy without a manual version
 change. Per-page overrides should stay tiny. Don't hard-code
 `/style.css` in new views; import the constant.
 
+Pages inline the stylesheet through `STYLE_INLINE`, which strips comments
+and collapses whitespace (`compactCss()`), so comment freely in
+`styles.ts`. `/style.css` still serves the commented source.
+
 **Landing content lives in `src/views/landing.ts`:**
 
 - `EXAMPLES` — the hand-curated "a few pages people have published" list.
@@ -174,6 +178,10 @@ existing hb_… token" UX was deleted in the same change.
 verify code as the OAuth `state` param — it's already a short-lived,
 single-use secret. The callback re-checks `verifications.status` after
 GitHub returns, in case the row expired during the round-trip.
+Both GitHub calls time out after 10 s each (headers and body) and show the
+"Couldn't reach GitHub" page. No token is minted and the request stays
+pending, so the same link works for another try until it expires. That try
+goes through GitHub again and gets a new OAuth code.
 
 **Never mint a token in the callback.** Signing in proves who the human
 is, not that they started this request, and GitHub usually skips its own
@@ -231,6 +239,12 @@ lists the three endpoints and the token path.
 
 `buildOnboardJson()` and `buildOnboardText()` both live in `onboard.ts`
 and must stay in sync when the protocol changes.
+
+**Every POST/PUT example that carries HTML uploads it from a file.** Never
+show the page inline in a `-d '{…}'` body: agents copy it and retype the
+whole page for each edit. The recipes are in `publish.from_file` and
+`iterate.new_version.from_file`, the markdown variant, and both copies of the
+skill. The e2e script runs the descriptor's commands as served.
 
 ## API design conventions (locked pre-launch)
 
@@ -434,6 +448,12 @@ agent's reasoning trace, prompt, or thinking that produced the version.
 The viewer exposes it under a discreet "context" disclosure when present.
 **Opt-in per request — agents must only include it when the human has
 agreed; it can be sensitive.**
+
+The panel is written *after* the iframe in the viewer's HTML: context can
+be 64 KB, and the browser can't request the drop until it reaches the
+iframe tag. The toggle moves the panel above the iframe on first open, so
+reading and tab order are unchanged. Never move the iframe itself — that
+reloads the drop.
 
 ## Drop metadata (owner-side tag bag)
 
@@ -674,7 +694,8 @@ WASM gotchas (don't relitigate):
 - Geist + Geist Mono are fetched once from jsDelivr `@fontsource/geist`,
   cached in module memory, then bundled into a single KV blob
   (`og-fonts:v1`) so cold starts only do the network fetch once per
-  edge node lifetime.
+  edge node lifetime. The fetch gives up after 5 s and the route falls
+  back to the SVG; failures are not cached.
 - Rendered PNGs are KV-cached per slug+version
   (`og-png:<slug>:v<n>:<rev>`) and per landing
   (`og-png:landing:v<rev>`). Bump the `:rev` suffix to invalidate.
