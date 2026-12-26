@@ -38,6 +38,7 @@ import {
   getDrop,
   getDropWithAuthor,
   listVersions,
+  rateLimit,
 } from "./db";
 import { isValidSlug } from "./slug";
 import { dropCacheTag } from "./edge-cache";
@@ -49,6 +50,9 @@ const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 // scripts/setup.mjs is 64 hex chars (32 bytes); 32 chars is a generous
 // floor that still rejects empty / placeholder values.
 const MIN_PEPPER_LENGTH = 32;
+
+// Passcode attempts per drop, per IP.
+const UNLOCK_ATTEMPTS_PER_MINUTE = 10;
 
 // ----- Global security headers --------------------------------------------
 //
@@ -711,6 +715,26 @@ app.post("/p/:slug/unlock", async (c) => {
     return c.redirect(`/p/${slug}`, 302);
   }
 
+  // Checking a passcode runs 100k PBKDF2 iterations (~12 ms of CPU), and this
+  // route needs no auth. Cap attempts before doing that work; the cap also
+  // slows down guessing.
+  const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+  const rl = await rateLimit(
+    c.env.DB,
+    `unlock:${slug}:${ip}`,
+    UNLOCK_ATTEMPTS_PER_MINUTE,
+    60_000
+  );
+  if (!rl.ok) {
+    c.header("Retry-After", String(rl.retryAfter));
+    return c.html(
+      passcodeGatePage(c.env, drop, {
+        error: `too many attempts · try again in ${rl.retryAfter}s`,
+      }),
+      429
+    );
+  }
+
   const form = await c.req.formData();
   const passcode = String(form.get("passcode") ?? "");
   const ok = await verifyPassword(
@@ -719,7 +743,7 @@ app.post("/p/:slug/unlock", async (c) => {
     drop.password_hash
   );
   if (!ok) {
-    return c.html(passcodeGatePage(c.env, drop, { error: true }));
+    return c.html(passcodeGatePage(c.env, drop, { error: "incorrect passcode" }));
   }
 
   // 24-hour signed unlock cookie, scoped to this slug.

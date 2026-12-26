@@ -979,6 +979,7 @@ system works.
 - 64 KB / context per version
 - 200 versions / drop
 - 60 writes / minute / token
+- 10 passcode attempts / minute / drop / IP
 - 500 writes / day / token
 - 500 drops / account
 - 10-min TTL on verification codes
