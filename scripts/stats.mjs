@@ -115,17 +115,20 @@ function bucketCutoffMs(w, count) {
 }
 
 // ── wrangler helper ────────────────────────────────────────────────
-function runQuery(sql) {
-  const flat = sql.replace(/\s+/g, " ").trim();
+// Runs every statement in one wrangler process and returns one row array per
+// statement, in order. Starting wrangler costs far more than the queries do
+// (~0.6s of CPU and ~230 MB each), so don't call this in a loop.
+function runQueries(statements) {
+  const sql = statements.map((q) => q.replace(/\s+/g, " ").trim()).join("; ");
   let out;
   try {
     out = execFileSync(
       process.execPath,
-      ["node_modules/wrangler/bin/wrangler.js", "d1", "execute", "htmlbin-db", ENV_FLAG, "--json", "--command", flat],
-      { stdio: ["ignore", "pipe", "pipe"] },
+      ["node_modules/wrangler/bin/wrangler.js", "d1", "execute", "htmlbin-db", ENV_FLAG, "--json", "--command", sql],
+      { stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
     ).toString();
   } catch (e) {
-    console.error(`\n  query failed: ${flat}`);
+    console.error(`\n  query failed: ${sql}`);
     console.error(`  exit code: ${e.status}`);
     if (e.stdout?.length) console.error(`  stdout:\n${e.stdout.toString()}`);
     if (e.stderr?.length) console.error(`  stderr:\n${e.stderr.toString()}`);
@@ -138,13 +141,19 @@ function runQuery(sql) {
     console.error(`\n  unexpected wrangler output (no JSON found):\n${out}`);
     process.exit(1);
   }
+  let parsed;
   try {
-    return JSON.parse(out.slice(match.index))[0]?.results ?? [];
+    parsed = JSON.parse(out.slice(match.index));
   } catch (e) {
     console.error(`\n  failed to parse wrangler output: ${e.message}`);
     console.error(`  raw:\n${out}`);
     process.exit(1);
   }
+  if (parsed.length !== statements.length) {
+    console.error(`\n  expected ${statements.length} result sets, got ${parsed.length}`);
+    process.exit(1);
+  }
+  return parsed.map((r) => r.results ?? []);
 }
 
 // ── render helpers ─────────────────────────────────────────────────
@@ -205,73 +214,71 @@ console.log(
   `\n${bold(red("htmlbin"))} stats ${dim("·")} ${nowStamp()} ${dim("·")} env: ${bold(ENV_LABEL)}`,
 );
 
-// User-id → github_login lookup (used to humanize risk rows).
-const usersById = new Map();
-for (const u of runQuery("SELECT id, github_login FROM users")) {
-  usersById.set(u.id, u.github_login);
-}
-function handle(userId) {
-  const login = usersById.get(userId);
-  return login ? `@${login}` : `user_${String(userId).slice(0, 8)}`;
-}
-
 const t24 = NOW - MS_24H;
 const t7d = NOW - MS_7D;
+const tsCutoff = bucketCutoffMs(WINDOW, BUCKETS + 1); // small overshoot
+const fmt = bucketFormat(WINDOW);
 
-// Overview
-const dropsRow = runQuery(`
+const [
+  userRows,
+  dropsRows,
+  usersRows,
+  tokensRows,
+  verifyRows,
+  dropsTs,
+  usersTs,
+  topDrops,
+  topUsers,
+  burstWrites,
+  zeroViewAging,
+  rateLimitHits,
+  storageOutliers,
+  editSpam,
+  lockHeavy,
+] = runQueries([
+  `SELECT id, github_login FROM users`,
+  `
   SELECT COUNT(*) AS total,
          SUM(CASE WHEN created_at >= ${t24} THEN 1 ELSE 0 END) AS d24h,
          SUM(CASE WHEN created_at >= ${t7d} THEN 1 ELSE 0 END) AS d7d
   FROM drops
-`)[0] ?? { total: 0, d24h: 0, d7d: 0 };
-
-const usersRow = runQuery(`
+`,
+  `
   SELECT COUNT(*) AS total,
          SUM(CASE WHEN created_at >= ${t24} THEN 1 ELSE 0 END) AS d24h,
          SUM(CASE WHEN created_at >= ${t7d} THEN 1 ELSE 0 END) AS d7d
   FROM users
-`)[0] ?? { total: 0, d24h: 0, d7d: 0 };
-
-const tokensRow = runQuery(`
+`,
+  `
   SELECT COUNT(DISTINCT user_id) AS active_7d
   FROM tokens
   WHERE last_used_at >= ${t7d} AND revoked_at IS NULL
-`)[0] ?? { active_7d: 0 };
-
-const verifyRow = runQuery(`
+`,
+  `
   SELECT COUNT(*) AS started,
          SUM(CASE WHEN status IN ('verified','claimed') THEN 1 ELSE 0 END) AS completed
   FROM verifications
   WHERE created_at >= ${t24}
-`)[0] ?? { started: 0, completed: 0 };
-
-// Time-series
-const tsCutoff = bucketCutoffMs(WINDOW, BUCKETS + 1); // small overshoot
-const fmt = bucketFormat(WINDOW);
-const dropsTs = runQuery(`
+`,
+  `
   SELECT strftime('${fmt}', created_at/1000, 'unixepoch') AS bucket, COUNT(*) AS n
   FROM drops
   WHERE created_at >= ${tsCutoff}
   GROUP BY bucket
-`);
-const usersTs = runQuery(`
+`,
+  `
   SELECT strftime('${fmt}', created_at/1000, 'unixepoch') AS bucket, COUNT(*) AS n
   FROM users
   WHERE created_at >= ${tsCutoff}
   GROUP BY bucket
-`);
-const dropsByBucket = new Map(dropsTs.map((r) => [r.bucket, r.n]));
-const usersByBucket = new Map(usersTs.map((r) => [r.bucket, r.n]));
-
-// Top drops / top users
-const topDrops = runQuery(`
+`,
+  `
   SELECT slug, title, view_count
   FROM drops
   ORDER BY view_count DESC
   LIMIT 10
-`);
-const topUsers = runQuery(`
+`,
+  `
   SELECT u.id, u.github_login,
          COUNT(d.slug) AS drops,
          COALESCE(SUM(d.view_count), 0) AS views
@@ -280,18 +287,16 @@ const topUsers = runQuery(`
   GROUP BY u.id
   ORDER BY drops DESC
   LIMIT 10
-`);
-
-// Risk signals
-const burstWrites = runQuery(`
+`,
+  `
   SELECT user_id, COUNT(*) AS n
   FROM drops
   WHERE created_at >= ${t24}
   GROUP BY user_id
   HAVING COUNT(*) >= 20
   ORDER BY n DESC
-`);
-const zeroViewAging = runQuery(`
+`,
+  `
   SELECT user_id, COUNT(*) AS n
   FROM drops
   WHERE view_count = 0 AND created_at < ${t24}
@@ -299,30 +304,30 @@ const zeroViewAging = runQuery(`
   HAVING COUNT(*) >= 5
   ORDER BY n DESC
   LIMIT 5
-`);
-const rateLimitHits = runQuery(`
+`,
+  `
   SELECT bucket, rate_limits.count AS c, window_start
   FROM rate_limits
   WHERE window_start >= ${t24} AND rate_limits.count >= 60
   ORDER BY rate_limits.count DESC
   LIMIT 5
-`);
-const storageOutliers = runQuery(`
+`,
+  `
   SELECT d.user_id, SUM(v.size_bytes) AS bytes, COUNT(DISTINCT d.slug) AS drops
   FROM versions v
   JOIN drops d ON d.slug = v.slug
   GROUP BY d.user_id
   ORDER BY bytes DESC
   LIMIT 5
-`);
-const editSpam = runQuery(`
+`,
+  `
   SELECT slug, latest_version
   FROM drops
   WHERE latest_version >= 100
   ORDER BY latest_version DESC
   LIMIT 5
-`);
-const lockHeavy = runQuery(`
+`,
+  `
   SELECT user_id,
          COUNT(*) AS n,
          SUM(CASE WHEN password_hash IS NOT NULL THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS r
@@ -331,7 +336,23 @@ const lockHeavy = runQuery(`
   HAVING COUNT(*) >= 5 AND r >= 0.8
   ORDER BY r DESC
   LIMIT 5
-`);
+`,
+]);
+
+const dropsRow = dropsRows[0] ?? { total: 0, d24h: 0, d7d: 0 };
+const usersRow = usersRows[0] ?? { total: 0, d24h: 0, d7d: 0 };
+const tokensRow = tokensRows[0] ?? { active_7d: 0 };
+const verifyRow = verifyRows[0] ?? { started: 0, completed: 0 };
+
+const dropsByBucket = new Map(dropsTs.map((r) => [r.bucket, r.n]));
+const usersByBucket = new Map(usersTs.map((r) => [r.bucket, r.n]));
+
+// User-id → github_login lookup (used to humanize risk rows).
+const usersById = new Map(userRows.map((u) => [u.id, u.github_login]));
+function handle(userId) {
+  const login = usersById.get(userId);
+  return login ? `@${login}` : `user_${String(userId).slice(0, 8)}`;
+}
 
 // ── render ─────────────────────────────────────────────────────────
 

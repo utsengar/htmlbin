@@ -25,6 +25,14 @@ crons = ["*/5 * * * *"]
 [observability]
 enabled = true
 
+# Workers Cache: Cloudflare answers cacheable GET/HEAD requests without running
+# the Worker. Without this block the s-maxage values we send do nothing at the
+# edge. Responses with no Cache-Control would be cached for 2 hours, so the
+# middleware in src/index.ts defaults those to no-store.
+# https://developers.cloudflare.com/workers/cache/
+[cache]
+enabled = true
+
 # Production values. Local dev overrides via .dev.vars, so you don't
 # have to maintain two environments.
 [vars]
@@ -72,5 +80,5 @@ fallthrough = true
 # does not reliably honor [[rules]] type="Data" for imports outside src/.
 # Instead, the woff2 bytes are base64-inlined into src/fonts-data.ts by
 # scripts/build-fonts.mjs (regenerate after dropping new files into
-# assets/fonts/). src/fonts.ts decodes once at cold start.
+# assets/fonts/). src/fonts.ts decodes each font on first use.
 

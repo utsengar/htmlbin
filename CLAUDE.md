@@ -671,6 +671,9 @@ WASM gotchas (don't relitigate):
 - Rendered PNGs are KV-cached per slug+version
   (`og-png:<slug>:v<n>:<rev>`) and per landing
   (`og-png:landing:v<rev>`). Bump the `:rev` suffix to invalidate.
+- Always render through `rasterize()`, which calls `free()` on the resvg
+  objects. WASM memory isn't garbage-collected here, so skipping it leaks
+  about 3 MB per render.
 - If satori or resvg fail at request time, the route redirects to the
   SVG variant so social cards never hard-fail. `?debug=1` on the route
   surfaces the underlying error.
@@ -735,7 +738,7 @@ serve more static files), the steps:
 1. `mv assets/fonts public/fonts`
 2. Add `[assets] directory = "./public"` to `wrangler.toml`
 3. Delete `src/fonts.ts` and `src/fonts-data.ts`
-4. Remove the `/fonts/:name` route + `FONTS` import in `src/index.ts`
+4. Remove the `/fonts/:name` route + `getFont` import in `src/index.ts`
 5. Move `FONT_FACE_CSS` into `src/styles.ts` as an inline string
    (or keep it where it is in a renamed file)
 
@@ -776,6 +779,10 @@ Mandatory loop for every change:
 5. Hand the preview URL to the user, wait for explicit approval.
 6. Merge the PR → production deploys automatically.
 
+Changes that touch only root `*.md`, `docs/`, `patterns/`, `skills/` or
+`scripts/` skip the workflow: none of those paths are in the Worker bundle,
+so there is no preview URL to wait for. Review the diff and merge.
+
 Concurrency cancels superseded PR runs but never cancels a mid-flight
 `main` deploy. The only secret in GitHub is `CLOUDFLARE_API_TOKEN`
 (template "Edit Cloudflare Workers"). Worker secrets (`TOKEN_PEPPER`,
@@ -814,7 +821,11 @@ yourself wanting that, stop and ask the user first.
   matches `/^[A-Za-z0-9]{6,12}$/`, window is a fixed enum) before SQL
   interpolation because `wrangler d1 execute --command` doesn't accept
   bind params.
-- 30s in-memory query cache so click-around doesn't re-hit remote D1.
+- One wrangler process per view: `runQueries([...])` sends every statement
+  in one `--command`. Each wrangler start costs ~0.6s of CPU and ~230 MB, so
+  don't go back to one call per query. `stats.mjs` works the same way.
+- 30s in-memory query cache so click-around doesn't re-hit remote D1. Time
+  cutoffs are rounded to 30s (`queryNow()`) because the SQL is the cache key.
 - **Wrangler invocation:** the server runs
   `node node_modules/wrangler/bin/wrangler.js` directly, *not* `npx
   wrangler`. The `.bin/wrangler` shim is installed as a regular file
@@ -871,6 +882,23 @@ yourself wanting that, stop and ask the user first.
   CLI, any direct `curl`/`fetch`, and the e2e script must send a UA
   (we use `htmlbin-cli/<version>`). Local `wrangler dev` doesn't sit
   behind that ruleset so it only bites against `htmlbin.dev` itself.
+
+## Edge caching
+
+`[cache] enabled = true` in `wrangler.toml` puts Workers Cache in front of the
+Worker, so a cacheable GET/HEAD is answered without running any of our code.
+Rules, enforced by middleware in `src/index.ts`:
+
+- **Opt-in.** A response without `Cache-Control` gets `private, no-store`.
+  Cloudflare's own default would keep it for 2 hours.
+- **Public `/p/*` responses are stored for 60s** and tagged `drop-<slug>`.
+  Anything that changes a drop must call `purgeDrop()` (`src/edge-cache.ts`)
+  before responding. Purges can be rate-limited, so 60s is the worst case for
+  a stale copy, including right after a passcode is set. Don't raise the TTL
+  without revisiting that.
+- `view_count` is a lower bound: views served from cache aren't counted.
+- A URL that picks its body from a request header needs `Vary`.
+- Every deploy starts with an empty cache, so no purge is needed for copy edits.
 
 ## Observability (Sentry)
 
@@ -946,6 +974,7 @@ src/
   upstream.ts       ─ the only code that calls third-party APIs
   mock-upstream.ts  ─ fake API for dev-mock and e2e
   page-script.ts    ─ /page.js helper for published pages
+  edge-cache.ts     ─ per-drop cache tag + purge
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
   sandbox.ts        ─ sandbox policy for published pages (viewer iframe + raw CSP)
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)
@@ -1010,6 +1039,7 @@ system works.
 - 64 KB / context per version
 - 200 versions / drop
 - 60 writes / minute / token
+- 10 passcode attempts / minute / drop / IP
 - 500 writes / day / token
 - 500 drops / account
 - 10-min TTL on verification codes

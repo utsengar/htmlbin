@@ -319,11 +319,7 @@ export async function renderDropOgPng(
     fonts,
   });
 
-  const resvg = new Resvg(svg, {
-    fitTo: { mode: "width", value: 1200 },
-    font: { loadSystemFonts: false },
-  });
-  return resvg.render().asPng();
+  return rasterize(svg);
 }
 
 export type LandingOgProps = {
@@ -433,11 +429,29 @@ export async function renderLandingOgPng(
     height: 630,
     fonts,
   });
+  return rasterize(svg);
+}
+
+// Resvg and its rendered image live in WASM linear memory, which JS garbage
+// collection can't see. resvg-wasm's fallback is a FinalizationRegistry, but
+// that global doesn't exist in Workers at our compatibility_date, so without
+// these free() calls every render leaks its ~3 MB pixel buffer until the
+// isolate hits its 128 MB limit. asPng() returns a copy, safe to keep.
+function rasterize(svg: string): Uint8Array {
   const resvg = new Resvg(svg, {
     fitTo: { mode: "width", value: 1200 },
     font: { loadSystemFonts: false },
   });
-  return resvg.render().asPng();
+  try {
+    const image = resvg.render();
+    try {
+      return image.asPng();
+    } finally {
+      image.free();
+    }
+  } finally {
+    resvg.free();
+  }
 }
 
 function stripScheme(url: string): string {
