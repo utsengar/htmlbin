@@ -11,6 +11,7 @@ import {
   rateLimit,
 } from "./db";
 import { apiError } from "./errors";
+import { purgeDrop } from "./edge-cache";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_TITLE = 200;
@@ -438,6 +439,7 @@ apiRoutes.put("/drops/:slug", async (c) => {
     ),
   ]);
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });
@@ -525,6 +527,7 @@ apiRoutes.patch("/drops/:slug", async (c) => {
     )
     .run();
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });
@@ -643,6 +646,7 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
       .run();
   }
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });
@@ -671,6 +675,7 @@ apiRoutes.delete("/drops/:slug", async (c) => {
       user.id
     ),
   ]);
+  await purgeDrop(slug);
 
   return new Response(null, { status: 204 });
 });
@@ -720,6 +725,7 @@ apiRoutes.post("/drops/:slug/passcode", async (c) => {
       .run();
   }
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });

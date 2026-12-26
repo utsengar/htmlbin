@@ -40,6 +40,7 @@ import {
   listVersions,
 } from "./db";
 import { isValidSlug } from "./slug";
+import { dropCacheTag } from "./edge-cache";
 import { apiError } from "./errors";
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -127,16 +128,27 @@ app.use("*", async (c, next) => {
 // follows Cache-Control. Two rules keep it safe:
 //   1. Caching is opt-in. With no Cache-Control the edge would keep a 200 for
 //      2 hours, including /api/auth/poll, which reveals a token.
-//   2. Nothing under /p/ is stored at the edge. Drops can be locked, edited or
-//      deleted at any time and must change right away. Browsers still follow
-//      the route's own Cache-Control.
+//   2. Public pages under /p/ are stored for 60s and tagged per drop. Every
+//      change to a drop purges its tag (src/edge-cache.ts); the short TTL caps
+//      how long a stale copy survives if a purge fails. must-revalidate stops
+//      the edge serving an expired copy when the Worker errors.
 app.use("*", async (c, next) => {
   await next();
   if (!c.res.headers.has("cache-control")) {
     c.res.headers.set("Cache-Control", "private, no-store");
   }
   if (c.req.path.startsWith("/p/")) {
-    c.res.headers.set("Cloudflare-CDN-Cache-Control", "no-store");
+    const isPublic = c.res.headers.get("cache-control")!.startsWith("public");
+    const slug = c.req.path.split("/")[2] ?? "";
+    if (isPublic && isValidSlug(slug)) {
+      c.res.headers.set(
+        "Cloudflare-CDN-Cache-Control",
+        "public, max-age=60, must-revalidate"
+      );
+      c.res.headers.set("Cache-Tag", dropCacheTag(slug));
+    } else {
+      c.res.headers.set("Cloudflare-CDN-Cache-Control", "no-store");
+    }
   }
 });
 
@@ -666,12 +678,10 @@ app.on(["GET", "HEAD"], "/p/:slug", async (c) => {
 
   c.executionCtx.waitUntil(bumpViewCount(c.env.DB, slug));
 
-  // Cache the viewer page at the edge for 15 minutes. Tradeoff: view-
-  // count bumps only fire on cache misses, so the counter becomes a
-  // sampled-ish lower bound rather than every-pageview. We accept that
-  // approximation — view counts are vanity-ish; the Worker savings on
-  // every repeat hit are real. Locked drops stay uncached because their
-  // response depends on the unlock cookie state.
+  // The edge keeps this page for 60s (see "Edge cache policy" above), so
+  // view_count counts at most about one view per minute per cache location. It
+  // is a lower bound, not every pageview. Locked drops stay uncached because
+  // their response depends on the unlock cookie.
   if (drop.password_hash) {
     c.header("Cache-Control", "private, no-store");
   } else {
