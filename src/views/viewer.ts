@@ -228,17 +228,16 @@ ${
       : `an agent`
   }, hosted on <a href="/">htmlbin</a>.
 </div>
+<iframe class="canvas"
+        src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
+        title="${title}"
+        sandbox="allow-scripts allow-forms allow-modals allow-downloads"></iframe>
 ${
   contextText
     ? /* html */ `<div class="ctx-panel" id="ctxPanel">
     <span class="ctx-label">Context for v${current}</span>${escapeHtml(contextText)}</div>`
     : ""
 }
-<iframe class="canvas"
-        src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
-        title="${title}"
-        sandbox="allow-scripts allow-forms allow-modals allow-downloads"
-        loading="lazy"></iframe>
 
 <script>
 (function () {
@@ -250,7 +249,8 @@ ${
   const chip = document.getElementById('vchip');
   const menu = document.getElementById('vmenu');
   if (chip && menu) {
-    versions.forEach(v => {
+    // Built on first click: formatting even one date is slow on old devices.
+    const buildMenu = () => versions.forEach(v => {
       const a = document.createElement('a');
       a.href = '/p/' + slug + (v.version === ${total} ? '' : '?v=' + v.version);
       a.className = 'v-item' + (v.version === viewing ? ' current' : '');
@@ -262,6 +262,7 @@ ${
         (v.has_context ? '<span class="ctx-tag">+ ctx</span>' : '');
       menu.appendChild(a);
     });
+    chip.addEventListener('click', buildMenu, { once: true });
     chip.addEventListener('click', (e) => {
       e.stopPropagation();
       menu.classList.toggle('open');
@@ -275,6 +276,12 @@ ${
   const tog = document.getElementById('ctxToggle');
   const pan = document.getElementById('ctxPanel');
   if (tog && pan) {
+    // The panel is sent after the iframe so up to 64 KB of context can't
+    // delay the drop. On first open it moves above the iframe, where it is
+    // shown and read. Never move the iframe: that reloads the drop.
+    tog.addEventListener('click', () => {
+      document.querySelector('iframe.canvas').before(pan);
+    }, { once: true });
     tog.addEventListener('click', () => {
       pan.classList.toggle('open');
       tog.classList.toggle('open');

@@ -380,6 +380,10 @@ assert_contains "$RAW" "name=\"viewport\"" "raw HTML gets a viewport meta inject
 RC=$(curl -s -o /dev/null -w "%{content_type}" "$BASE/p/$SLUG/raw")
 assert_contains "$RC" "text/html" "raw is served as text/html"
 
+INLINE_CSS=$(curl -s "$BASE/verify" | tr '\n' ' ' | sed 's/.*<style> *@font-face/@font-face/; s/<\/style>.*//')
+assert_contains "$INLINE_CSS" 'content: "— "' "inlined CSS keeps strings as written"
+assert_eq "$(printf '%s' "$INLINE_CSS" | grep -c '/\*')" "0" "inlined CSS carries no comments"
+
 curl -s "$BASE/api/drops/$SLUG" -H "Authorization: Bearer $TOKEN" -o "$TMP/meta.json"
 assert_json "$TMP/meta.json" '.slug' "$SLUG" "GET /api/drops/:slug returns own metadata"
 assert_json "$TMP/meta.json" '.locked' 'false' "fresh drop is not locked"
@@ -389,13 +393,15 @@ assert_json "$TMP/list.json" "[.data[] | select(.slug==\"$SLUG\")] | length" '1'
 assert_json "$TMP/list.json" '.pagination.page' '1' "GET /api/drops returns pagination block"
 
 # Update
-jq -n '{html:"<h1>updated by agent</h1>"}' \
+jq -n '{html:"<h1>updated by agent</h1>",context:"e2e <context>"}' \
 | curl -s -X PUT "$BASE/api/drops/$SLUG" \
     -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
     -d @- -o "$TMP/updated.json"
 assert_json "$TMP/updated.json" '.slug' "$SLUG" "PUT /api/drops/:slug returns slug"
 RAW2=$(curl -s "$BASE/p/$SLUG/raw")
 assert_contains "$RAW2" "updated by agent" "raw HTML reflects update"
+ORDER=$(curl -s "$BASE/p/$SLUG" | grep -o '<iframe class="canvas"\|id="ctxPanel"\|e2e &lt;context&gt;' | tr '\n' ' ')
+assert_eq "$ORDER" '<iframe class="canvas" id="ctxPanel" e2e &lt;context&gt; ' "viewer sends the drop's iframe before the context text"
 
 # ---------------------------------------------------------------------------
 section "4b. metadata — owner-side tag bag + lookup-then-mutate"

@@ -1589,4 +1589,14 @@ export const STYLE_HREF = `/style.css?v=${STYLE_VER}`;
 //
 // The /style.css route stays mounted as a side door for external
 // consumers (and so the URL keeps resolving) — see src/index.ts.
-export const STYLE_INLINE = `<style>${STYLES_CSS}</style>`;
+//
+// The inline copy drops comments and collapses whitespace, which cuts a
+// page by a third or more compressed. Strings and url() values are kept
+// as written. /style.css still serves the commented source.
+function compactCss(css: string): string {
+  return css.replace(
+    /("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|url\([^)]*\))|\/\*[\s\S]*?\*\/|\s\s+|\n/g,
+    (match, literal) => literal ?? (match[0] === "/" ? "" : " ")
+  );
+}
+export const STYLE_INLINE = `<style>${compactCss(STYLES_CSS)}</style>`;
