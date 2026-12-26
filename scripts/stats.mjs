@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Local stats + risk-signal CLI for htmlbin.
 //
-// Runs SQL via `wrangler d1 execute` and prints a single screenful:
+// Runs SQL via `cf d1 raw` and prints a single screenful:
 // adoption snapshot, time-series (day/week/month buckets), top
 // drops/users, and risk signals that surface only when something's
 // off (burst writes, zero-view aging, rate-limit hits, etc.).
@@ -10,9 +10,9 @@
 //   npm run stats                   # day buckets, last 14 days, remote
 //   npm run stats -- --window=week  # weekly buckets, last 12 weeks
 //   npm run stats -- --window=month --buckets=6
-//   npm run stats -- --local        # query local .wrangler/state/ D1
+//   npm run stats -- --local        # query local .cloudflare/state/ D1 (where cf dev keeps it)
 
-import { execFileSync } from "node:child_process";
+import { runQueries as runD1 } from "./d1.mjs";
 import { parseArgs } from "node:util";
 
 // ── arg parsing ────────────────────────────────────────────────────
@@ -39,7 +39,6 @@ if (!Number.isFinite(BUCKETS) || BUCKETS < 1) {
   console.error(`--buckets must be a positive integer`);
   process.exit(1);
 }
-const ENV_FLAG = values.local ? "--local" : "--remote";
 const ENV_LABEL = values.local ? "local" : "remote";
 
 // ── time helpers ───────────────────────────────────────────────────
@@ -114,46 +113,14 @@ function bucketCutoffMs(w, count) {
   return NOW - count * unit;
 }
 
-// ── wrangler helper ────────────────────────────────────────────────
-// Runs every statement in one wrangler process and returns one row array per
-// statement, in order. Starting wrangler costs far more than the queries do
-// (~0.6s of CPU and ~230 MB each), so don't call this in a loop.
+// ── queries ────────────────────────────────────────────────────────
 function runQueries(statements) {
-  const sql = statements.map((q) => q.replace(/\s+/g, " ").trim()).join("; ");
-  let out;
   try {
-    out = execFileSync(
-      process.execPath,
-      ["node_modules/wrangler/bin/wrangler.js", "d1", "execute", "htmlbin-db", ENV_FLAG, "--json", "--command", sql],
-      { stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
-    ).toString();
+    return runD1(statements, { local: values.local });
   } catch (e) {
-    console.error(`\n  query failed: ${sql}`);
-    console.error(`  exit code: ${e.status}`);
-    if (e.stdout?.length) console.error(`  stdout:\n${e.stdout.toString()}`);
-    if (e.stderr?.length) console.error(`  stderr:\n${e.stderr.toString()}`);
+    console.error(`\n  ${e.message}`);
     process.exit(1);
   }
-  // Wrangler --json pretty-prints to stdout (`[\n  {…}\n]`), so anchor
-  // on the first `[` followed by whitespace + `{`. Warnings go to stderr.
-  const match = out.match(/\[\s*\{/);
-  if (!match) {
-    console.error(`\n  unexpected wrangler output (no JSON found):\n${out}`);
-    process.exit(1);
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(out.slice(match.index));
-  } catch (e) {
-    console.error(`\n  failed to parse wrangler output: ${e.message}`);
-    console.error(`  raw:\n${out}`);
-    process.exit(1);
-  }
-  if (parsed.length !== statements.length) {
-    console.error(`\n  expected ${statements.length} result sets, got ${parsed.length}`);
-    process.exit(1);
-  }
-  return parsed.map((r) => r.results ?? []);
 }
 
 // ── render helpers ─────────────────────────────────────────────────

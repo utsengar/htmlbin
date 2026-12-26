@@ -11,7 +11,10 @@ import {
   rateLimit,
 } from "./db";
 import { apiError } from "./errors";
+import { registerConnectorApi } from "./connectors";
+import { deleteLiveData, registerLiveApi } from "./live";
 import { purgeDrop } from "./edge-cache";
+import { deleteRepo } from "./git";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_TITLE = 200;
@@ -45,6 +48,13 @@ export const apiRoutes = new Hono<{
 apiRoutes.use("/drops/*", authMiddleware);
 apiRoutes.use("/me", authMiddleware);
 apiRoutes.use("/tokens/*", authMiddleware);
+apiRoutes.use("/secrets", authMiddleware);
+apiRoutes.use("/secrets/*", authMiddleware);
+apiRoutes.use("/connect/*", authMiddleware);
+apiRoutes.use("/connectors/*", authMiddleware);
+
+registerLiveApi(apiRoutes);
+registerConnectorApi(apiRoutes);
 
 // ───────────────────────────────────────────────────────────────────────
 // /api/me — caller's identity, with token + drop count
@@ -222,6 +232,7 @@ apiRoutes.post("/drops", async (c) => {
         passcode?: string;
         context?: string;
         metadata?: unknown;
+        responses_enabled?: unknown;
       }
     | null;
   if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
@@ -241,6 +252,9 @@ apiRoutes.post("/drops", async (c) => {
   const valid = validateCreateBody(body);
   if (valid.error)
     return apiError(c, valid.error.code, valid.error.message, 400, valid.error.details);
+
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
 
   // Optional metadata bag — store {} if omitted, validated JSON otherwise.
   let metadataRaw = "{}";
@@ -304,6 +318,9 @@ apiRoutes.post("/drops", async (c) => {
       `INSERT INTO versions (slug, version, size_bytes, context, created_at)
        VALUES (?, 1, ?, ?, ?)`
     ).bind(slug, sizeBytes, context || null, now),
+    // Its own statement, and only when asked for: deployments that haven't
+    // applied migrations/0003 yet keep publishing normally.
+    ...setResponsesEnabled(c.env.DB, slug, body.responses_enabled),
   ]);
 
   const created = await getDrop(c.env.DB, slug);
@@ -353,6 +370,7 @@ apiRoutes.put("/drops/:slug", async (c) => {
         html?: string;
         context?: string;
         metadata?: unknown;
+        responses_enabled?: unknown;
       }
     | null;
   if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
@@ -377,6 +395,9 @@ apiRoutes.put("/drops/:slug", async (c) => {
       "PUT mints a new version and requires `html`. For metadata-only edits, use PATCH.",
       400
     );
+
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
 
   // Optional metadata replace alongside the new version. null when absent,
   // JSON string when caller is updating (including {} to clear).
@@ -439,6 +460,9 @@ apiRoutes.put("/drops/:slug", async (c) => {
       title ?? null, description ?? null, metadataRaw,
       nextVersion, now, slug, user.id
     ),
+    // Its own statement, and only when asked for: deployments that haven't
+    // applied migrations/0003 yet keep publishing normally.
+    ...setResponsesEnabled(c.env.DB, slug, body.responses_enabled),
   ]);
 
   await purgeDrop(slug);
@@ -466,6 +490,7 @@ apiRoutes.patch("/drops/:slug", async (c) => {
         description?: string;
         html?: string;
         metadata?: unknown;
+        responses_enabled?: unknown;
       }
     | null;
   if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
@@ -507,6 +532,9 @@ apiRoutes.patch("/drops/:slug", async (c) => {
       { max: MAX_DESCRIPTION }
     );
 
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
+
   // Replace-whole semantics: absent → untouched, {} → cleared, {k:v} → overwrite.
   let metadataRaw: string | null = null;
   if (body.metadata !== undefined) {
@@ -528,6 +556,8 @@ apiRoutes.patch("/drops/:slug", async (c) => {
       Date.now(), slug, user.id
     )
     .run();
+  for (const q of setResponsesEnabled(c.env.DB, slug, body.responses_enabled))
+    await q.run();
 
   await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
@@ -630,6 +660,8 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
       409
     );
 
+  // The git copy first: its history would still hold the deleted page.
+  await deleteRepo(c.env, slug);
   await c.env.DROPS_KV.delete(`html:${slug}:v${n}`);
   await c.env.DB.prepare(
     `DELETE FROM versions WHERE slug = ? AND version = ?`
@@ -648,6 +680,8 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
       .run();
   }
 
+  // Again, in case someone cloned while the version was being removed.
+  await deleteRepo(c.env, slug);
   await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
@@ -673,6 +707,7 @@ apiRoutes.delete("/drops/:slug", async (c) => {
   // the client disconnects; allSettled because `await work` already reports
   // the error.
   const work = (async () => {
+    await deleteRepo(c.env, slug);
     await deleteBodies(c.env.DROPS_KV, slug, drop.latest_version);
     await c.env.DB.batch([
       c.env.DB.prepare(`DELETE FROM versions WHERE slug = ?`).bind(slug),
@@ -680,7 +715,10 @@ apiRoutes.delete("/drops/:slug", async (c) => {
         slug,
         user.id
       ),
+      // The column is there exactly when the live tables are.
+      ...(drop.responses_enabled === undefined ? [] : deleteLiveData(c.env.DB, slug)),
     ]);
+    await deleteRepo(c.env, slug); // again, in case of a clone meanwhile
     await purgeDrop(slug);
   })();
   c.executionCtx.waitUntil(Promise.allSettled([work]));
@@ -776,6 +814,12 @@ function nonStringFields(
   );
 }
 
+function setResponsesEnabled(db: D1Database, slug: string, value: unknown) {
+  return typeof value === "boolean"
+    ? [db.prepare(`UPDATE drops SET responses_enabled = ? WHERE slug = ?`).bind(value ? 1 : 0, slug)]
+    : [];
+}
+
 // Canonical Drop JSON shape — every mutating + read endpoint returns this.
 function serializeDrop(d: Drop, publicUrl: string) {
   return {
@@ -789,6 +833,7 @@ function serializeDrop(d: Drop, publicUrl: string) {
     view_count: d.view_count,
     // Always present, default {}. Stripe-style: never omit, never undefined.
     metadata: parseMetadata(d.metadata),
+    responses_enabled: !!d.responses_enabled,
     created_at: d.created_at,
     updated_at: d.updated_at,
   };

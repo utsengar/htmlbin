@@ -66,16 +66,16 @@ them ships something the user will reject:
    English, not a coined term we own. We do not have authority to define
    a new format spec, so don't act like we do.
 6. **Aesthetic stays in DESIGN.md.** Don't drift.
-7. **Never deploy to production directly.** No `wrangler deploy` from
-   the local shell. No `git push origin main`. Every change ships
+7. **Never deploy to production directly.** No `cf deploy` /
+   `wrangler deploy` from the local shell. No `git push origin main`. Every change ships
    through this exact flow:
      1. Create a new branch (`git checkout -b <name>`).
      2. Commit and `git push -u origin <name>`.
-     3. Open a PR. GitHub Actions runs `wrangler versions upload` and
+     3. Open a PR. GitHub Actions runs `cf workers versions create` and
         posts a Cloudflare preview URL as a sticky comment on the PR.
      4. Test against that preview URL. Wait for the user's approval.
      5. After the user approves, merge the PR. The merge-to-`main`
-        workflow runs `wrangler deploy` for production — that is the
+        workflow runs `cf deploy` for production — that is the
         only path code reaches `htmlbin.dev`.
    Even for a one-line copy fix. No exceptions.
 
@@ -192,8 +192,8 @@ transaction. "Decline" sets the row to `expired`, a status agents already
 handle.
 
 **Bindings:** `GITHUB_CLIENT_ID` is a public `[vars]` entry in
-`wrangler.toml`. `GITHUB_CLIENT_SECRET` is a Worker secret
-(`wrangler secret put GITHUB_CLIENT_SECRET`). The OAuth app's
+`cloudflare.config.ts`. `GITHUB_CLIENT_SECRET` is a Worker secret
+(`cf workers secrets update GITHUB_CLIENT_SECRET --worker htmlbin --type secret_text --text …`). The OAuth app's
 "Authorization callback URL" must be `https://htmlbin.dev/auth/github/callback`.
 
 **Dev mock:** when `GITHUB_CLIENT_ID === "dev-mock"` (the value in
@@ -369,6 +369,101 @@ If you ever change the CSS in `safety-net.ts`, also update:
 The e2e test asserts both `data-htmlbin-safety` and the injected
 `name="viewport"` are present on `/p/:slug/raw`.
 
+## Published pages are sandboxed everywhere
+
+`src/sandbox.ts` holds one policy, used by the viewer's `<iframe sandbox>` and
+by the CSP `sandbox` directive on `/p/:slug/raw`. Published pages therefore
+always get an opaque origin, in the viewer, in the landing showcase, and when
+the raw URL is opened directly. **Never add `allow-same-origin`.** As a result
+`localStorage` and cookies don't work inside a drop on either route.
+
+## Live pages (answers + outside data)
+
+A drop that loads `/page.js` can collect answers and read named data sources.
+`src/live.ts` has the routes and cron, `src/upstream.ts` makes every outside
+call, `src/page-script.ts` is the helper.
+
+**Request path:** page → `postMessage` → viewer → `/p/:slug/...`. The page has
+an opaque origin and can't call us itself, which is why CORS stays off. The
+viewer accepts messages only from its own iframe, and only two kinds. So live
+features work at `/p/:slug` and not on `/raw`.
+
+Rules to keep:
+
+- **A page never supplies a URL.** The owner fixes host, path and method; a
+  visitor only fills declared query params. `GET` only for now.
+- **Keys go in a header, never a URL**, because URLs reach logs and Sentry
+  traces. Each key is tied to one host. Error messages never include a URL,
+  header or reply body.
+- **`fields` is required with a key**, since anyone with the link sees the result.
+- **Daily caps use `spend()`**, one atomic statement. `rateLimit()` is
+  best-effort and only for per-visitor smoothing.
+- **Answers are untrusted.** The API says so in `notice`, and the skill repeats
+  it. Visitors can never read answers back.
+- **The viewer shows where answers go** and refuses to send if it was rendered
+  without that notice. It also needs a click, so a page can't send on load.
+- The human enters keys on a one-time `/connect` page, never in chat. See below.
+
+Feeds run from the `[triggers]` cron every 5 minutes, at most 40 per run.
+`cf workers versions create` doesn't apply triggers, so **previews never run
+the schedule**; a feed is still fetched once when it is saved.
+
+**Migration order:** apply `migrations/0003-live-pages.sql` to production before
+merging. Code without the tables still publishes, reads and deletes drops, but
+live endpoints return 500.
+
+Local tests can't reach real APIs, so under the `dev-mock` sentinel the host
+`api.mock.test` is answered by `src/mock-upstream.ts`.
+
+Not built: a public report link, a separate domain for published pages, `POST`
+sources (so no AI chat), and CLI commands. The new error codes need mirroring
+in the CLI repo.
+
+## Connectors (MCP servers a page can read)
+
+`src/connectors.ts` has the API and the `/connect/:code` pages, `src/mcp.ts` the
+MCP and OAuth client. A source names a connector and one tool instead of a URL.
+
+**Documented exception to rule 4:** `/connect/:code` is a page a human uses. It
+exists for 15 minutes, only after their agent asked, and does one thing. There is
+no list of connections and no settings page. Listing and removing go through the
+API. Don't grow it into an account page.
+
+Rules to keep:
+
+- **The link isn't proof.** The browser must sign in with GitHub as the account
+  that asked. Without that, anyone could send you their link and collect your
+  sign-in. Every POST also checks the cookie and `Origin`.
+- **It is the owner's connection.** Visitors all see the same owner-chosen
+  `fields`. Letting visitors use their own sign-in would hand their data to a
+  page that can send it anywhere, so pages would have to be locked down first.
+- **Only ticked tools run**, checked on every call. A tool the server doesn't
+  mark read-only is feed-only, so a visitor can never set it off. The mark is the
+  server's own claim.
+- **The drop needs a passcode or `public: true`**, checked on save and on read.
+- Tokens are encrypted and bound to owner, name and URL. Refresh tokens often
+  work once, so one request renews while others wait (`refresh_until`).
+- Changing `TOKEN_PEPPER` makes every stored key and connection unreadable.
+
+Tests use the fake servers in `src/mock-mcp.ts`.
+
+## Git copies
+
+`src/git.ts` serves `/p/:slug.git` to the owner. The storage binding (`ARTIFACTS`)
+can't write files, so we build small packs and push them.
+
+- **`versions` + KV stay the source of truth.** The repo is a copy, made on first
+  clone and synced on each one, so publishing does no git work.
+- **Commits are reproducible** (fixed author, version's own date). Changing the
+  commit format changes every hash and breaks existing clones.
+- **Deleting a version or drop deletes the repo**, or its history would keep the
+  removed page. The next clone rebuilds it.
+- A push is checked after storage accepts it, then main is moved back if the page
+  is missing or too big. A push never overwrites a version it hasn't seen.
+- The storage address never reaches the client. User-facing copy says "git".
+
+Apply `migrations/0004-connectors-and-git.sql` before deploying.
+
 ## Passcode (soft share gate)
 
 Drops can be gated by a **passcode** (renamed from "password" in May 2026 —
@@ -478,7 +573,7 @@ The landing page is also available as Markdown via Workers AI:
 - `GET /?format=md` — querystring fallback
 
 Result is cached in KV (`md:landing`, 1h). Requires Workers AI binding
-(`[ai]` block in wrangler.toml — already set up). See
+(`AI: bindings.ai({})` in cloudflare.config.ts — already set up). See
 https://blog.cloudflare.com/markdown-for-agents/ for the underlying API.
 
 User-uploaded drops at `/p/:id` are **not** auto-converted — agents
@@ -635,7 +730,7 @@ Slack, Twitter, iMessage, and most unfurlers don't render SVG OG cards
 WASM gotchas (don't relitigate):
 - Workers block `WebAssembly.compile`. We use `satori/standalone` and
   call `init(yogaWasmModule)` with a precompiled `WebAssembly.Module`
-  imported via wrangler's `[[rules]] type = "CompiledWasm"` glob. Same
+  imported via the `CompiledWasm` rule in `wrangler.config.ts`. Same
   trick for `@resvg/resvg-wasm/index_bg.wasm`.
 - `satori-html` was removed because it doesn't decode HTML entities
   (the `<htmlbin>` wordmark rendered literally as `&lt;htmlbin&gt;`).
@@ -659,6 +754,74 @@ WASM gotchas (don't relitigate):
 `og-image.ts` (SVG) and `og-png.ts` are **both** in tree on purpose:
 the SVG is the lightweight fallback + per-tab rendering source; the
 PNG is what social platforms actually consume.
+
+## CLI: `cf` — every command runs through it
+
+Every npm script, CI step and doc command uses Cloudflare's `cf` CLI
+(npm `cf`, 1.4, Node >= 22.19; CI uses Node 22).
+There is no `wrangler.toml` and no script calls Wrangler.
+
+**Wrangler is still an npm dependency, and has to be.** `cf` builds by
+delegating to Wrangler (`cf deploy` prints "Delegating to Wrangler" and
+refuses to run below Wrangler 4.136), and `cf dev` runs its local server
+and remote bindings through it. `@cloudflare/vite-plugin` depends on
+Wrangler too, so switching bundlers doesn't remove it. Treat it as a
+build dependency of `cf`, not a CLI we use.
+
+- **Config.** `cloudflare.config.ts` (from `cf migrate`) holds the Worker,
+  bindings, vars and domains. `wrangler.config.ts` only carries bundler
+  options (the CompiledWasm `rules` for the OG renderer) — that's where
+  `cf` expects them.
+- **Command map.**
+
+  | Task | Command |
+  |---|---|
+  | local dev | `npm run dev` → `cf dev` |
+  | PR preview (CI) | `cf workers versions create --message …` |
+  | prod deploy (CI only) | `cf deploy` |
+  | seed local DB | `npm run db:apply:local` → `cf d1 raw <db-id> --local …` |
+  | migrations | `npm run db:migrate:*` → `cf d1 migrations apply\|list <db-id>` |
+  | stats / dashboard | `cf d1 raw` (rows come back as arrays; the scripts zip them into objects) |
+  | secrets | `cf workers secrets update <NAME> --worker htmlbin --type secret_text --text …` |
+  | logs | `cf observability telemetry query` (queries recent logs; there is no live `tail`) |
+
+- **D1 commands take the database UUID**, not the name
+  (`63632af3-b786-422b-87bd-bf6e13399ec9`). `cf d1 migrations` uses the same
+  `d1_migrations` table Wrangler did, so applied history carries over.
+- **`cf d1 raw` runs locally; `cf d1 query` doesn't** (with `--local` it
+  errors "no local equivalent"). Use `raw` for anything local.
+- **Pass SQL as `--sql=…`, not `--sql …`.** `schema.sql` starts with `--`,
+  which the CLI parser otherwise reads as a flag.
+- **Local state is `.cloudflare/state`** (cf 1.x; the betas used
+  `.wrangler/state`). `cf dev` keeps the Worker's local D1/KV there, so
+  every local `cf d1` command passes `--persist-to .cloudflare/state` to hit
+  the same database.
+- **Two logins for `cf dev`.** The AI binding runs remotely through the
+  bundled Wrangler, which keeps its own auth. Run `cf auth login` *and*
+  `npm exec -- wrangler login` once (or set `CLOUDFLARE_API_TOKEN`);
+  otherwise `cf dev` dies with `Failed to fetch auth token` /
+  `[object Object]`.
+- **Versions.** `cf` 1.4 builds through Wrangler; we use 4.177 because
+  4.148 and older pull packages with high-severity advisories, which fail the
+  CI `npm audit` gate through `@sentry/cloudflare`'s wrangler peer. Bump the
+  two together: the cf beta can't read the build output of newer Wranglers.
+  `@cloudflare/workers-types` is pinned to an exact 5.x release a few days
+  old because the Socket firewall blocks packages published the same day;
+  Sentry >= 10.76 is needed for the workers-types 5 peer range.
+- **Deploys keep secrets.** `cf deploy` and `cf workers versions create`
+  both send `keep_bindings` for secrets (checked in the `cf` source), so
+  `TOKEN_PEPPER` etc. survive a deploy, as with Wrangler.
+- **`cf previews deploy`** exists but is untested; its source has a
+  "Preview uploads from Build Output don't support the `domains` field"
+  error, which our config may trip. CI uses `workers versions create`.
+- **Gitignored output:** `.cloudflare/` (build output) and
+  `worker-configuration.d.ts` (regenerated by `cf dev`).
+- **`cf` help output** includes an "AGENTS: use `cf cli search`" banner;
+  that is a real discovery command and the quickest way to find a
+  command (`cf cli search "<task>"`).
+- `npm run typecheck` can fail locally with `Cannot find module
+  '../lib/tsc.js'` (a broken `.bin` shim); run
+  `node node_modules/typescript/bin/tsc --noEmit`. CI is unaffected.
 
 ## Bundling non-JS assets in the Worker — the wrangler gotcha
 
@@ -714,7 +877,7 @@ When we do migrate (good follow-up, especially if we ever want to
 serve more static files), the steps:
 
 1. `mv assets/fonts public/fonts`
-2. Add `[assets] directory = "./public"` to `wrangler.toml`
+2. Add the static-assets directory to `cloudflare.config.ts`
 3. Delete `src/fonts.ts` and `src/fonts-data.ts`
 4. Remove the `/fonts/:name` route + `getFont` import in `src/index.ts`
 5. Move `FONT_FACE_CSS` into `src/styles.ts` as an inline string
@@ -736,16 +899,16 @@ Spec: https://developers.cloudflare.com/workers/static-assets/
 ## CI / continuous deploy — the *only* deploy path
 
 `.github/workflows/deploy.yml` is the **single way** code reaches
-production. Hard rule #7 above: never `wrangler deploy` locally and
+production. Hard rule #7 above: never `cf deploy` / `wrangler deploy` locally and
 never push directly to `main`. Both bypass review.
 
 The workflow:
 
-- **PR opened or pushed to** — type-check, `wrangler versions upload`,
+- **PR opened or pushed to** — type-check, `cf workers versions create`,
   post the Cloudflare preview URL as a sticky comment on the PR
   (`https://<version-id>-htmlbin.<account>.workers.dev`).
-- **Merge to `main`** — type-check, `wrangler deploy` to production.
-  Triggered by the merge, never by a human running wrangler.
+- **Merge to `main`** — type-check, `cf deploy` to production.
+  Triggered by the merge, never by a human running `cf deploy`.
 
 Mandatory loop for every change:
 
@@ -779,15 +942,15 @@ so there is no preview URL to wait for. Review the diff and merge.
 Concurrency cancels superseded PR runs but never cancels a mid-flight
 `main` deploy. The only secret in GitHub is `CLOUDFLARE_API_TOKEN`
 (template "Edit Cloudflare Workers"). Worker secrets (`TOKEN_PEPPER`,
-`GITHUB_CLIENT_SECRET`) are managed via `wrangler secret put` against
+`GITHUB_CLIENT_SECRET`) are managed via `cf workers secrets update` against
 production; preview versions share the same bindings because they
 live on the same Worker.
 
 ## Local operator dashboard (`npm run dashboard`) — not a product surface
 
 `scripts/dashboard/server.mjs` is a tiny Node HTTP server that binds to
-`127.0.0.1:5173` and proxies read-only SQL through `wrangler d1 execute
---remote --json` (same pattern as `stats.mjs`). The static SPA in
+`127.0.0.1:5173` and proxies read-only SQL through `cf d1 raw`
+(same pattern as `stats.mjs`). The static SPA in
 `scripts/dashboard/{index.html,app.js,style.css}` renders an interactive
 overview with click-through into any user (drops, tokens, signup date,
 daily activity) and any drop (versions, owner, storage). User detail
@@ -812,21 +975,14 @@ yourself wanting that, stop and ask the user first.
 - Read-only. The server has no SQL mutation path. Inputs are strict
   whitelists (`user_id` matches `/^[A-Za-z0-9_-]{1,64}$/`, `slug`
   matches `/^[A-Za-z0-9]{6,12}$/`, window is a fixed enum) before SQL
-  interpolation because `wrangler d1 execute --command` doesn't accept
-  bind params.
-- One wrangler process per view: `runQueries([...])` sends every statement
-  in one `--command`. Each wrangler start costs ~0.6s of CPU and ~230 MB, so
-  don't go back to one call per query. `stats.mjs` works the same way.
+  interpolation because `cf d1 raw --sql` doesn't accept bind params.
+- **`cf` invocation:** the server and `stats.mjs` share `scripts/d1.mjs`.
+  `runQueries([...])` sends every statement in one `cf d1 raw` call, because
+  each start is expensive; don't go back to one call per query. With
+  `--local`, `cf` returns only the last statement's rows, so there it runs
+  one process per statement.
 - 30s in-memory query cache so click-around doesn't re-hit remote D1. Time
   cutoffs are rounded to 30s (`queryNow()`) because the SQL is the cache key.
-- **Wrangler invocation:** the server runs
-  `node node_modules/wrangler/bin/wrangler.js` directly, *not* `npx
-  wrangler`. The `.bin/wrangler` shim is installed as a regular file
-  (not a symlink), so its `__dirname`-relative path math resolves
-  `node_modules/wrangler-dist/cli.js` (wrong) instead of
-  `node_modules/wrangler/wrangler-dist/cli.js`. `stats.mjs` still uses
-  `npx wrangler`; if that breaks the same way, copy the direct-invoke
-  pattern from the dashboard.
 - Vanilla HTML/JS/CSS, no build step, no new npm dependencies. SVG bar
   charts hand-rolled.
 - Routes are hash-based: `#/` overview, `#/u/<user_id>` user detail,
@@ -841,25 +997,15 @@ yourself wanting that, stop and ask the user first.
   callback with `?mock_login=<x>`. The deterministic mock id derives
   from SHA-256 of the login. Production uses real OAuth app credentials
   from `github.com/settings/applications/new`.
-- **D1** in local mode is in `.wrangler/state/`. Run
-  `npm run db:apply:local` after schema changes. For column-only
+- **D1** in local mode is in `.cloudflare/state/` (where `cf dev` keeps it).
+  Run `npm run db:apply:local` after schema changes. For column-only
   changes against an existing DB, write a new file in `migrations/`
   and run `npm run db:migrate:local` / `:remote`. The migration scripts
-  call `wrangler d1 migrations apply` under the hood, which tracks
+  call `cf d1 migrations apply` under the hood, which tracks
   applied migrations in a `d1_migrations` table — drop a new
   `migrations/<n>-<name>.sql` and it gets picked up automatically; no
   npm-script edit needed. `npm run db:migrate:list:local` / `:remote`
   shows what's pending.
-- **Wrangler invocation in npm scripts.** All `db:*` scripts call
-  `node node_modules/wrangler/bin/wrangler.js …` directly rather than
-  bare `wrangler`. Why: the `.bin/wrangler` shim is installed as a
-  regular file (not a symlink), so its `__dirname`-relative path math
-  resolves `node_modules/wrangler-dist/cli.js` (wrong) instead of
-  `node_modules/wrangler/wrangler-dist/cli.js`. Same gotcha the
-  dashboard server hit — see `scripts/dashboard/server.mjs`. The
-  `dev`/`deploy`/`tail` scripts kept the bare form because they happen
-  to work; if they ever break the same way, copy the direct-invoke
-  pattern.
 - **Token prefix is `hb_`.** If you change it, update both
   `src/auth.ts` (regex) AND `src/crypto.ts:newApiToken` AND
   `src/index.ts` (existing-token validation regex).
@@ -873,12 +1019,12 @@ yourself wanting that, stop and ask the user first.
   `htmlbin.dev/api/*` without a `User-Agent` header are rejected by
   Cloudflare with `403` + error `1010` before they reach the Worker. The
   CLI, any direct `curl`/`fetch`, and the e2e script must send a UA
-  (we use `htmlbin-cli/<version>`). Local `wrangler dev` doesn't sit
+  (we use `htmlbin-cli/<version>`). Local `cf dev` doesn't sit
   behind that ruleset so it only bites against `htmlbin.dev` itself.
 
 ## Edge caching
 
-`[cache] enabled = true` in `wrangler.toml` puts Workers Cache in front of the
+`cache: { enabled: true }` in `cloudflare.config.ts` puts Workers Cache in front of the
 Worker, so a cacheable GET/HEAD is answered without running any of our code.
 Rules, enforced by middleware in `src/index.ts`:
 
@@ -903,6 +1049,9 @@ URLs work without any DSN.
   `Sentry.withSentry(...)` from `@sentry/cloudflare`. `tracesSampleRate:
   0.1` (10% performance traces). `sendDefaultPii: false`. DSN read from
   `env.SENTRY_DSN` at request time.
+  Options live in `src/monitoring.ts`, which keeps headers, bodies, query
+  strings and one-time codes out of every event. The SDK sends them by
+  default even with `sendDefaultPii: false`, so check again after upgrading it.
 - **Browser:** `/sentry.js` is a Worker-served loader. When DSN is set,
   it injects Sentry's CDN script (`js.sentry-cdn.com/<publicKey>.min.js`)
   and runs `Sentry.init`. When unset, returns a no-op comment so the
@@ -937,10 +1086,14 @@ URLs work without any DSN.
   templates as `text/plain`; non-HTML responses aren't rewritten. Keep it
   that way. The e2e asserts the served bytes, not just the content type.
 - **Config:** `SENTRY_DSN` is a Worker secret. Because this Worker
-  uses versioned deploys (CI runs `wrangler versions upload` on PRs),
-  use `wrangler versions secret put SENTRY_DSN` — *not* the plain
-  `wrangler secret put`, which errors with "latest version of your
-  Worker isn't currently deployed." Local dev: copy `.dev.vars.example`
+  uses versioned deploys (CI runs `cf workers versions create` on PRs),
+  the plain secrets endpoint errored under Wrangler with "latest version
+  of your Worker isn't currently deployed" (`wrangler secret put`), and
+  `cf workers secrets update` calls that same endpoint. If it errors,
+  attach the secret to a version instead with `cf workers versions create
+  --secrets-file <file>` (untested; Wrangler's answer was `versions secret
+  put`). Never `cf deploy` from the shell to do this — hard rule #7.
+  Local dev: copy `.dev.vars.example`
   and uncomment the `SENTRY_DSN` line. The DSN is *public* by Sentry's
   design — embedding it in client JS is intended.
 - **CLI:** `sentry-cli` is for source-map upload + release tagging.
@@ -963,8 +1116,19 @@ src/
   slug.ts           ─ 9-char base62 id generator
   db.ts             ─ D1 helpers + rate limiter
   discoverability.ts─ robots.txt, llms.txt, sitemap, agent-card, openapi, api-catalog
+  live.ts           ─ answers, data sources, stored keys, cron
+  connectors.ts     ─ /api/connect*, /connect/:code pages, calls to approved tools
+  mcp.ts            ─ MCP client + OAuth sign-in
+  mock-mcp.ts       ─ fake MCP servers for dev-mock and e2e
+  live-shared.ts    ─ stored keys, caps and checks used by live.ts + connectors.ts
+  git.ts            ─ /p/:slug.git clone and push
+  upstream.ts       ─ the only code that calls third-party APIs
+  mock-upstream.ts  ─ fake API for dev-mock and e2e
+  page-script.ts    ─ /page.js helper for published pages
   edge-cache.ts     ─ per-drop cache tag + purge
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
+  monitoring.ts     ─ what error monitoring may see
+  sandbox.ts        ─ sandbox policy for published pages (viewer iframe + raw CSP)
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)
   types.ts          ─ shared types
   views/
@@ -974,6 +1138,7 @@ src/
     og-png.ts       ─ satori + resvg-wasm PNG renderer (landing + per-drop)
     landing.ts      ─ /
     verify.ts       ─ /verify — GitHub sign-in, then approve or decline
+    connect.ts      ─ /connect/:code — one-time page to connect a server or type a key
     viewer.ts       ─ /p/:slug viewer + passcode gate (soft share gate, not encryption)
 
 skills/
@@ -983,6 +1148,7 @@ patterns/           ─ human-browsable canonical pattern markdown — source of
   pr-explainer.md       ─ "explain this PR / summarize this diff"
   summary-roundup.md    ─ discussion summaries, weekly status, incident timelines
   plan-spec-explainer.md─ plan.md / spec.md publishing
+  review-page.md        ─ ask people for a decision, collect answers
   session-explainer.md  ─ agent session writeups — problem, approach, dead ends
   session-explainer.template.html ─ required skeleton for the above (prescriptive)
   # Mirrored byte-for-byte into src/patterns.ts (wrangler .md-import gotcha).
@@ -992,13 +1158,16 @@ patterns/           ─ human-browsable canonical pattern markdown — source of
 
 schema.sql          ─ D1 schema (idempotent for fresh installs)
 migrations/         ─ ALTER-style migrations against an existing D1
-wrangler.toml       ─ Cloudflare config (Worker name, D1, KV, AI, [[rules]] CompiledWasm)
+cloudflare.config.ts ─ Cloudflare config read by cf (Worker name, D1, KV, AI, domains)
+wrangler.config.ts  ─ bundler options cf hands to its builder ([[rules]] CompiledWasm)
 scripts/
   setup.mjs         ─ provisions D1 + KV, applies schema, sets pepper
   agent-e2e.sh      ─ full functional test
+  connect-e2e.sh    ─ connectors and git, with fake servers and a real git client
   stats.mjs         ─ text-based stats snapshot (npm run stats)
+  d1.mjs            ─ read-only D1 queries for stats and the dashboard
   dashboard/        ─ local-only operator web UI (npm run dashboard)
-    server.mjs        ─ http server + wrangler subprocess proxy
+    server.mjs        ─ http server + `cf d1 raw` subprocess proxy
     index.html / app.js / style.css  ─ vanilla SPA, no build step
 .dev.vars.example   ─ TOKEN_PEPPER + GITHUB_CLIENT_ID/SECRET (dev-mock)
 ```

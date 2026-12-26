@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Local visual dashboard for htmlbin.
 //
-// Spawns `wrangler d1 execute --remote --json` for queries (same pattern as
+// Spawns `cf d1 raw` for queries (same pattern as
 // scripts/stats.mjs) and serves a small SPA at http://127.0.0.1:5173 with
 // overview + per-user + per-drop drill-down views.
 //
@@ -12,63 +12,30 @@
 // Local only. Bound to 127.0.0.1. Read-only queries. Whitelisted inputs.
 
 import { createServer } from "node:http";
-import { execFileSync } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { extname, resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runQueries as runD1 } from "../d1.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
 const PORT = Number(process.env.PORT) || 5173;
-const ENV_FLAG = process.argv.includes("--local") ? "--local" : "--remote";
-const ENV_LABEL = ENV_FLAG === "--local" ? "local" : "remote";
+const LOCAL = process.argv.includes("--local");
+const ENV_LABEL = LOCAL ? "local" : "remote";
 
-// Invoke wrangler's entry point directly. `npx wrangler` works in
-// theory but the `.bin/wrangler` shim is installed as a regular file
-// (not a symlink) which breaks its `__dirname`-based path math.
-const WRANGLER_ENTRY = resolve(REPO_ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
-if (!existsSync(WRANGLER_ENTRY)) {
-  console.error(`wrangler not found at ${WRANGLER_ENTRY} — run \`npm install\` first.`);
-  process.exit(1);
-}
 
 const CACHE_TTL_MS = 30_000;
 const cache = new Map();
 
-// Runs all statements in one wrangler process and returns one row array per
-// statement, in order. Each wrangler start costs ~0.6s of CPU and ~230 MB, so
-// batch everything a view needs into a single call.
+// Rows for every statement a view needs, cached for 30s by SQL text.
 function runQueries(statements) {
-  const sql = statements.map((q) => q.replace(/\s+/g, " ").trim()).join("; ");
-  const cached = cache.get(sql);
+  const key = statements.join("; ");
+  const cached = cache.get(key);
   if (cached && cached.expires > Date.now()) return cached.results;
-  let out;
-  try {
-    out = execFileSync(
-      process.execPath,
-      [
-        WRANGLER_ENTRY, "d1", "execute", "htmlbin-db",
-        ENV_FLAG, "--json", "--command", sql,
-      ],
-      {
-        stdio: ["ignore", "pipe", "pipe"],
-        cwd: REPO_ROOT,
-        maxBuffer: 64 * 1024 * 1024,
-      },
-    ).toString();
-  } catch (e) {
-    const msg = e.stderr?.toString() || e.message || "unknown";
-    throw new Error(`wrangler failed: ${msg.slice(0, 800)}`);
-  }
-  const match = out.match(/\[\s*\{/);
-  if (!match) throw new Error(`unexpected wrangler output:\n${out.slice(0, 400)}`);
-  const parsed = JSON.parse(out.slice(match.index));
-  if (parsed.length !== statements.length)
-    throw new Error(`expected ${statements.length} result sets, got ${parsed.length}`);
-  const results = parsed.map((r) => r.results ?? []);
+  const results = runD1(statements, { local: LOCAL });
   const now = Date.now();
-  for (const [key, entry] of cache) if (entry.expires <= now) cache.delete(key);
-  cache.set(sql, { results, expires: now + CACHE_TTL_MS });
+  for (const [k, entry] of cache) if (entry.expires <= now) cache.delete(k);
+  cache.set(key, { results, expires: now + CACHE_TTL_MS });
   return results;
 }
 
@@ -77,7 +44,7 @@ function runQueries(statements) {
 const queryNow = () => Math.floor(Date.now() / CACHE_TTL_MS) * CACHE_TTL_MS;
 
 // ── inputs ─────────────────────────────────────────────────────────
-// Strict whitelists. wrangler d1 execute --command does not accept bind
+// Strict whitelists. `cf d1 raw --sql` does not accept bind
 // params, so every interpolated value comes through one of these gates.
 const RE_USER = /^[A-Za-z0-9_-]{1,64}$/;
 const RE_SLUG = /^[A-Za-z0-9]{6,12}$/;
