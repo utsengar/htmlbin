@@ -59,6 +59,8 @@ export type Drop = {
   view_count: number;
   // JSON-encoded Record<string,string>. Parse via parseMetadata() in drops.ts.
   metadata: string;
+  // 0 | 1. Undefined until migrations/0003 has been applied.
+  responses_enabled?: number;
   created_at: number;
   updated_at: number;
 };
@@ -67,6 +69,16 @@ export type Version = {
   slug: string;
   version: number;
   size_bytes: number;
+  context: string | null;
+  created_at: number;
+};
+
+// What listVersions returns. `context` is null except for the one version
+// the caller asked for; `has_context` is accurate for all of them.
+export type VersionSummary = {
+  version: number;
+  size_bytes: number;
+  has_context: boolean;
   context: string | null;
   created_at: number;
 };

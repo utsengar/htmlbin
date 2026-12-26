@@ -32,6 +32,21 @@ assert_json() {
   if [ "$got" = "$want" ]; then ok "$msg"; else fail "$msg" "got=$got want=$want"; fi
 }
 
+# Pull a hidden field out of the approve form.
+form_field() { sed -n "s/.*name=\"$2\" value=\"\([^\"]*\)\".*/\1/p" "$1" | head -1; }
+
+# Submit the approve form the way a browser would. $1 = saved approve page,
+# $2 = approve|decline, $3 = output file, $4 = optional login override.
+submit_approval() {
+  curl -s -o "$3" -w "%{http_code}" -X POST "$BASE/auth/github/approve" \
+    --data-urlencode "code=$(form_field "$1" code)" \
+    --data-urlencode "github_user_id=$(form_field "$1" github_user_id)" \
+    --data-urlencode "github_login=${4:-$(form_field "$1" github_login)}" \
+    --data-urlencode "expires_at=$(form_field "$1" expires_at)" \
+    --data-urlencode "signature=$(form_field "$1" signature)" \
+    --data-urlencode "decision=$2"
+}
+
 # ---------------------------------------------------------------------------
 section "1. discoverability — what an agent sees first"
 # ---------------------------------------------------------------------------
@@ -79,12 +94,12 @@ curl -s "$BASE/.well-known/patterns/index.json" -o "$TMP/patterns.json"
 jq -e . < "$TMP/patterns.json" > /dev/null \
   && ok "patterns/index.json is valid JSON" \
   || fail "patterns/index.json valid" "parse error"
-assert_json "$TMP/patterns.json" '.patterns | length' '4' "manifest lists four starter patterns"
+assert_json "$TMP/patterns.json" '.patterns | length' '5' "manifest lists five starter patterns"
 
 CT_PJ=$(curl -s -o /dev/null -w "%{content_type}" "$BASE/.well-known/patterns/index.json")
 assert_contains "$CT_PJ" "application/json" "patterns/index.json served as application/json"
 
-for name in pr-explainer summary-roundup plan-spec-explainer session-explainer; do
+for name in pr-explainer summary-roundup plan-spec-explainer session-explainer review-page; do
   assert_json "$TMP/patterns.json" \
     "[.patterns[] | select(.name==\"$name\")] | length" '1' \
     "manifest includes $name"
@@ -189,6 +204,22 @@ grep -q "^## Quality floor" "$TMP/skill.md" \
 grep -q "^## Make it feel like" "$TMP/skill.md" \
   && ok "SKILL.md documents brand sensing" \
   || fail "skill brand sensing" "missing"
+grep -q -- '--rawfile html page.html' "$TMP/skill.md" && ! grep -q '"html": "<!doctype' "$TMP/skill.md" \
+  && ok "SKILL.md uploads HTML from a file, never inline" \
+  || fail "skill file recipe" "missing, or an inline HTML example is back"
+publish_sections() { sed -n '/^## Common operations/,/^### Update title/p' "$1"; }
+[ "$(publish_sections "$TMP/skill.md")" = "$(publish_sections "$(dirname "$0")/../skills/htmlbin/SKILL.md")" ] \
+  && ok "served publish recipes match skills/htmlbin/SKILL.md" \
+  || fail "skill mirror" "src/skill.ts and skills/htmlbin/SKILL.md recipes differ"
+
+# Edge cache policy: opt-in only, and negotiated URLs must vary.
+header() { curl -sI "$BASE$1" | tr -d '\r' | grep -i "^$2:" | head -1; }
+assert_contains "$(header / cache-control)" "s-maxage" "GET / is edge-cacheable"
+assert_contains "$(header / vary)" "Accept" "GET / varies on Accept"
+assert_contains "$(header /verify cache-control)" "no-store" "/verify is never cached"
+assert_contains "$(header '/api/auth/poll?token=x' cache-control)" "no-store" "/api/auth/poll is never cached"
+assert_contains "$(header /api/me cache-control)" "no-store" "/api/me is never cached"
+assert_contains "$(header /p/nothere1 cache-control)" "no-store" "404s are never cached"
 
 # ---------------------------------------------------------------------------
 section "2. agent onboarding"
@@ -237,9 +268,26 @@ assert_contains "$NF" '"not_found"' "poll with bad token returns not_found"
 # src/github-oauth.ts). Each run picks a unique mock login so successive
 # test runs against the same local D1 don't collide on github_user_id.
 GH_LOGIN_1="e2e-$RANDOM-$RANDOM"
-VRESP=$(curl -sL -o "$TMP/verify.html" -w "%{http_code}" \
+VRESP=$(curl -sL -o "$TMP/approve.html" -w "%{http_code}" \
   "$BASE/auth/github/start?code=$VCODE&mock_login=$GH_LOGIN_1")
 assert_eq "$VRESP" "200" "GET /auth/github/start returns 200 after callback"
+grep -q "Approve agent" "$TMP/approve.html" \
+  && ok "sign-in lands on the approve screen" || fail "approve screen" "no approve button"
+grep -q "$VCODE" "$TMP/approve.html" \
+  && ok "approve screen shows the code" || fail "approve code" "missing $VCODE"
+
+# Signing in alone must not hand over a token
+UNAPPROVED=$(curl -s "$BASE/api/auth/poll?token=$POLL")
+assert_eq "$(echo "$UNAPPROVED" | jq -r .status)" "pending" "poll after sign-in, before approval → pending"
+assert_eq "$(echo "$UNAPPROVED" | jq -r '.api_token // "none"')" "none" "no token before approval"
+
+FORGED=$(submit_approval "$TMP/approve.html" approve "$TMP/forged.html" "someone-else")
+assert_eq "$FORGED" "400" "approval with a changed identity → 400"
+
+ARESP=$(submit_approval "$TMP/approve.html" approve "$TMP/verify.html")
+assert_eq "$ARESP" "200" "POST /auth/github/approve returns 200"
+AGAIN=$(submit_approval "$TMP/approve.html" approve "$TMP/again.html")
+assert_eq "$AGAIN" "409" "approving the same code twice → 409"
 grep -q -i "done\|verified\|complete" "$TMP/verify.html" \
   && ok "verify page shows success" || fail "verify success" "no confirmation text"
 grep -q "$GH_LOGIN_1" "$TMP/verify.html" \
@@ -255,11 +303,50 @@ info "token=${TOKEN:0:14}…"
 SECOND=$(curl -s "$BASE/api/auth/poll?token=$POLL")
 assert_contains "$SECOND" '"claimed"' "second poll returns claimed (one-time read enforced)"
 
+# Declining ends the flow without a token
+curl -s -X POST "$BASE/api/auth/start" -o "$TMP/start-no.json"
+CNO=$(jq -r .code < "$TMP/start-no.json")
+curl -sL -o "$TMP/approve-no.html" "$BASE/auth/github/start?code=$CNO&mock_login=$GH_LOGIN_1"
+DRESP=$(submit_approval "$TMP/approve-no.html" decline "$TMP/declined.html")
+assert_eq "$DRESP" "200" "declining returns 200"
+DPOLL=$(curl -s "$BASE/api/auth/poll?token=$(jq -r .poll_token < "$TMP/start-no.json")")
+assert_eq "$(echo "$DPOLL" | jq -r .status)" "expired" "poll after decline → expired"
+LATE=$(submit_approval "$TMP/approve-no.html" approve "$TMP/late.html")
+assert_eq "$LATE" "409" "approving after a decline → 409"
+
 B401=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/drops" -H "Authorization: Bearer hb_nope")
 assert_eq "$B401" "401" "bad token → 401"
 
 N401=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/drops")
 assert_eq "$N401" "401" "no auth → 401"
+
+# Every authed route, exact paths included, must reject a missing and a bad token.
+while read -r M P; do
+  ARGS=(-X "$M"); [ "$M" = HEAD ] && ARGS=(-I)
+  NOTOK=$(curl -s -o /dev/null -w "%{http_code}" "${ARGS[@]}" "$BASE$P")
+  BADTOK=$(curl -s -o /dev/null -w "%{http_code}" "${ARGS[@]}" "$BASE$P" -H "Authorization: Bearer hb_nope")
+  assert_eq "$NOTOK $BADTOK" "401 401" "$M $P without / with a bad token → 401"
+done <<'ROUTES'
+GET /api/me
+HEAD /api/me
+GET /api/tokens
+HEAD /api/tokens
+DELETE /api/tokens/0123456789ab
+GET /api/drops
+HEAD /api/drops
+POST /api/drops
+GET /api/drops/aB3xK7gPq
+HEAD /api/drops/aB3xK7gPq
+PUT /api/drops/aB3xK7gPq
+PATCH /api/drops/aB3xK7gPq
+DELETE /api/drops/aB3xK7gPq
+POST /api/drops/aB3xK7gPq/passcode
+GET /api/drops/aB3xK7gPq/versions
+HEAD /api/drops/aB3xK7gPq/versions
+GET /api/drops/aB3xK7gPq/v/1
+HEAD /api/drops/aB3xK7gPq/v/1
+DELETE /api/drops/aB3xK7gPq/v/1
+ROUTES
 
 ME=$(curl -s "$BASE/api/me" -H "Authorization: Bearer $TOKEN")
 assert_contains "$ME" '"user_id"' "/api/me returns user_id with valid token"
@@ -299,6 +386,17 @@ assert_contains "$RAW" "data-htmlbin-safety" "raw HTML carries the mobile safety
 assert_contains "$RAW" "name=\"viewport\"" "raw HTML gets a viewport meta injected when missing"
 RC=$(curl -s -o /dev/null -w "%{content_type}" "$BASE/p/$SLUG/raw")
 assert_contains "$RC" "text/html" "raw is served as text/html"
+RAW_CSP=$(curl -sI "$BASE/p/$SLUG/raw" | tr -d '\r' | grep -i '^content-security-policy:')
+assert_contains "$RAW_CSP" "sandbox allow-scripts" "raw is sandboxed when opened directly"
+if echo "$RAW_CSP" | grep -q "allow-same-origin"; then
+  fail "raw sandbox" "allow-same-origin must never be set"
+else
+  ok "raw sandbox keeps pages off htmlbin's own origin"
+fi
+
+INLINE_CSS=$(curl -s "$BASE/verify" | tr '\n' ' ' | sed 's/.*<style> *@font-face/@font-face/; s/<\/style>.*//')
+assert_contains "$INLINE_CSS" 'content: "— "' "inlined CSS keeps strings as written"
+assert_eq "$(printf '%s' "$INLINE_CSS" | grep -c '/\*')" "0" "inlined CSS carries no comments"
 
 curl -s "$BASE/api/drops/$SLUG" -H "Authorization: Bearer $TOKEN" -o "$TMP/meta.json"
 assert_json "$TMP/meta.json" '.slug' "$SLUG" "GET /api/drops/:slug returns own metadata"
@@ -309,13 +407,52 @@ assert_json "$TMP/list.json" "[.data[] | select(.slug==\"$SLUG\")] | length" '1'
 assert_json "$TMP/list.json" '.pagination.page' '1' "GET /api/drops returns pagination block"
 
 # Update
-jq -n '{html:"<h1>updated by agent</h1>"}' \
+jq -n '{html:"<h1>updated by agent</h1>",context:"e2e <context>"}' \
 | curl -s -X PUT "$BASE/api/drops/$SLUG" \
     -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
     -d @- -o "$TMP/updated.json"
 assert_json "$TMP/updated.json" '.slug' "$SLUG" "PUT /api/drops/:slug returns slug"
 RAW2=$(curl -s "$BASE/p/$SLUG/raw")
 assert_contains "$RAW2" "updated by agent" "raw HTML reflects update"
+ORDER=$(curl -s "$BASE/p/$SLUG" | grep -o '<iframe class="canvas"\|id="ctxPanel"\|e2e &lt;context&gt;' | tr '\n' ' ')
+assert_eq "$ORDER" '<iframe class="canvas" id="ctxPanel" e2e &lt;context&gt; ' "viewer sends the drop's iframe before the context text"
+
+# ---------------------------------------------------------------------------
+section "4a. from-file recipes — run exactly what the descriptor advertises"
+# ---------------------------------------------------------------------------
+mkdir -p "$TMP/agent/.htmlbin" && printf "%s" "$TOKEN" > "$TMP/agent/.htmlbin/token"
+printf '<!doctype html>\n<html><head><meta name="viewport" content="width=device-width"></head><body>\r\n<p title="q">it'"'"'s \\n $HOME `x` — 日本語 🎉</p>\n</body></html>\n' \
+  > "$TMP/agent/page.html"
+
+# $1 = command. Runs it in the agent's directory, against $BASE.
+run_recipe() {
+  local cmd="${1//$(jq -r .public_url < "$TMP/onboard.json")/$BASE}"
+  (cd "$TMP/agent" && bash -c "${cmd//<slug>/${SLUG_F:-}}")
+}
+# The served page minus the injected safety net must equal the local file.
+assert_page_matches() {
+  curl -s "$BASE/p/$SLUG_F/raw" -o "$TMP/f-raw.html"
+  python3 - "$TMP/f-raw.html" "$TMP/agent/page.html" <<'PY' && ok "$1" || fail "$1" "stored HTML differs from page.html"
+import re, sys
+raw, page = (open(p, "rb").read() for p in sys.argv[1:])
+sys.exit(re.sub(rb"<style data-htmlbin-safety>.*?</style>", b"", raw, flags=re.S) != page)
+PY
+}
+
+run_recipe "$(jq -r .publish.from_file.command < "$TMP/onboard.json")" > "$TMP/f-created.json"
+SLUG_F=$(jq -r .slug < "$TMP/f-created.json")
+assert_json "$TMP/f-created.json" '.latest_version' '1' "publish.from_file.command creates a drop"
+assert_page_matches "published page matches the file byte for byte"
+
+sed 's/it.s/it is/' "$TMP/agent/page.html" > "$TMP/f-edit" && mv "$TMP/f-edit" "$TMP/agent/page.html"
+run_recipe "$(jq -r .iterate.new_version.from_file.command < "$TMP/onboard.json")" > "$TMP/f-updated.json"
+assert_json "$TMP/f-updated.json" '.latest_version' '2' "iterate.new_version.from_file.command mints v2"
+assert_page_matches "edited page matches the file byte for byte"
+
+run_recipe "$(jq -r .publish.from_file.body_without_jq < "$TMP/onboard.json")" > "$TMP/f-body.json"
+jq -j .html < "$TMP/f-body.json" | cmp -s - "$TMP/agent/page.html" \
+  && ok "body_without_jq builds the same HTML" || fail "body_without_jq" "HTML differs"
+curl -s -o /dev/null -X DELETE "$BASE/api/drops/$SLUG_F" -H "Authorization: Bearer $TOKEN"
 
 # ---------------------------------------------------------------------------
 section "4b. metadata — owner-side tag bag + lookup-then-mutate"
@@ -421,6 +558,10 @@ assert_contains "$ERR_FILT" "invalid_arg" "bad filter key on GET → invalid_arg
 # Tidy up the metadata test drop so the account count stays clean
 curl -s -X DELETE "$BASE/api/drops/$SLUG_M" -H "Authorization: Bearer $TOKEN" > /dev/null
 
+# Public drops get a short, tagged edge TTL; locked ones are checked below.
+assert_contains "$(header "/p/$SLUG" cloudflare-cdn-cache-control)" "max-age=60" "public viewer has a 60s edge TTL"
+assert_contains "$(header "/p/$SLUG/raw" cache-tag)" "drop-$SLUG" "raw HTML carries the drop's cache tag"
+
 # ---------------------------------------------------------------------------
 section "5. passcode lifecycle"
 # ---------------------------------------------------------------------------
@@ -435,6 +576,9 @@ assert_eq "$LC" "302" "locked /raw returns 302"
 GATE=$(curl -s "$BASE/p/$SLUG")
 assert_contains "$GATE" "locked" "viewer shows passcode gate when locked"
 assert_contains "$GATE" "soft gate" "gate explains the lock"
+
+assert_contains "$(header "/p/$SLUG" cloudflare-cdn-cache-control)" "no-store" "locked gate is not edge-cached"
+assert_contains "$(header "/p/$SLUG/raw" cloudflare-cdn-cache-control)" "no-store" "locked raw redirect is not edge-cached"
 
 WRONG=$(curl -s -X POST "$BASE/p/$SLUG/unlock" \
   -H "Content-Type: application/x-www-form-urlencoded" --data-urlencode "passcode=nope")
@@ -464,6 +608,21 @@ SHORT=$(curl -s -X POST "$BASE/api/drops/$SLUG/passcode" \
   -d '{"passcode":"ab"}')
 assert_contains "$SHORT" "passcode_too_short" "passcode < 4 chars rejected"
 
+# Attempts are capped at 10/min per drop + IP. 22 tries exceed the cap even if
+# the loop straddles a minute boundary.
+curl -s -o /dev/null -X POST "$BASE/api/drops/$SLUG/passcode" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"passcode":"hunter2"}'
+LIMITED=""
+for _ in $(seq 1 22); do
+  LIMITED=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/p/$SLUG/unlock" -d "passcode=wrong")
+  [ "$LIMITED" = "429" ] && break
+done
+assert_eq "$LIMITED" "429" "repeated wrong passcodes → 429"
+curl -s -o /dev/null -X POST "$BASE/api/drops/$SLUG/passcode" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"passcode":""}'
+
 # ---------------------------------------------------------------------------
 section "6. ownership + validation (second user)"
 # ---------------------------------------------------------------------------
@@ -472,7 +631,8 @@ curl -s -X POST "$BASE/api/auth/start" -H "Content-Type: application/json" \
 C2=$(jq -r .code < "$TMP/start2.json")
 P2=$(jq -r .poll_token < "$TMP/start2.json")
 GH_LOGIN_2="e2e2-$RANDOM-$RANDOM"
-curl -sL -o /dev/null "$BASE/auth/github/start?code=$C2&mock_login=$GH_LOGIN_2"
+curl -sL -o "$TMP/approve2.html" "$BASE/auth/github/start?code=$C2&mock_login=$GH_LOGIN_2"
+submit_approval "$TMP/approve2.html" approve /dev/null > /dev/null
 curl -s "$BASE/api/auth/poll?token=$P2" -o "$TMP/verified2.json"
 TOKEN2=$(jq -r .api_token < "$TMP/verified2.json")
 [[ "$TOKEN2" == hb_* ]] && ok "second agent gets its own token" || fail "second token" "$TOKEN2"
@@ -515,6 +675,118 @@ curl -s "$BASE/api/drops" -H "Authorization: Bearer $TOKEN2" -o "$TMP/list2.json
 assert_json "$TMP/list2.json" '.data | length' '0' "second agent's list is empty"
 
 # ---------------------------------------------------------------------------
+section "6b. live pages — answers"
+# ---------------------------------------------------------------------------
+AUTH=(-H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json")
+AUTH2=(-H "Authorization: Bearer $TOKEN2" -H "Content-Type: application/json")
+VIEWER=(-H "X-Htmlbin-Viewer: 1" -H "Content-Type: application/json")
+status() { curl -s -o "$TMP/out.json" -w "%{http_code}" "$@"; }
+code() { jq -r '.error.code // "none"' < "$TMP/out.json"; }
+
+curl -s "$BASE/page.js" | grep -q "htmlbin.respond" && ok "/page.js serves the helper" || fail "/page.js" "missing"
+
+S=$(status -X POST "$BASE/p/$SLUG/responses" "${VIEWER[@]}" -d '{"data":{"a":"b"}}')
+assert_eq "$S $(code)" "403 responses_disabled" "answers are off by default"
+S=$(status -X PATCH "$BASE/api/drops/$SLUG" "${AUTH[@]}" -d '{"responses_enabled":"yes"}')
+assert_eq "$S" "400" "responses_enabled must be a boolean"
+curl -s -X PATCH "$BASE/api/drops/$SLUG" "${AUTH[@]}" -d '{"responses_enabled":true}' -o "$TMP/live.json"
+assert_json "$TMP/live.json" '.responses_enabled' 'true' "PATCH turns answers on"
+assert_contains "$(curl -s "$BASE/p/$SLUG?v=1")" "answers you send on this page" "viewer says where answers go"
+
+S=$(status -X POST "$BASE/p/$SLUG/responses" "${VIEWER[@]}" -d '{"version":1,"data":{"verdict":"approve","score":4}}')
+assert_eq "$S" "201" "a visitor can answer without an account"
+S=$(status -X POST "$BASE/p/$SLUG/responses" -H "Content-Type: application/json" -d '{"data":{"a":"b"}}')
+assert_eq "$S" "403" "an answer from outside the viewer is refused"
+S=$(status -X POST "$BASE/p/$SLUG/responses" "${VIEWER[@]}" -d '{"data":{"a":{"nested":1}}}')
+assert_eq "$S $(code)" "400 invalid_arg" "nested values are refused"
+head -c 20000 /dev/zero | tr '\0' 'x' | jq -Rs '{data:{a:.}}' > "$TMP/big.json"
+S=$(status -X POST "$BASE/p/$SLUG/responses" "${VIEWER[@]}" -d @"$TMP/big.json")
+assert_eq "$S $(code)" "400 invalid_arg" "an oversized answer is refused"
+
+status "$BASE/api/drops/$SLUG/responses" "${AUTH[@]}" > /dev/null
+assert_json "$TMP/out.json" '.data | length' '1' "owner reads the answer"
+assert_json "$TMP/out.json" '.data[0] | "\(.version) \(.data.verdict) \(.data.score)"' '1 approve 4' "answer keeps its version and values"
+assert_json "$TMP/out.json" '.notice | contains("untrusted")' 'true' "answers are labelled untrusted"
+LAST=$(jq -r '.data[0].created_at' < "$TMP/out.json"); RID=$(jq -r '.data[0].id' < "$TMP/out.json")
+status "$BASE/api/drops/$SLUG/responses?since=$LAST" "${AUTH[@]}" > /dev/null
+assert_json "$TMP/out.json" '.data | length' '0' "since returns only newer answers"
+S=$(status "$BASE/api/drops/$SLUG/responses" "${AUTH2[@]}"); assert_eq "$S" "403" "other user can't read answers"
+S=$(status "$BASE/api/drops/$SLUG/responses"); assert_eq "$S" "401" "no auth can't read answers"
+S=$(status -X DELETE "$BASE/api/drops/$SLUG/responses/$RID" "${AUTH2[@]}"); assert_eq "$S" "403" "other user can't delete an answer"
+S=$(status -X DELETE "$BASE/api/drops/$SLUG/responses/$RID" "${AUTH[@]}"); assert_eq "$S" "204" "owner deletes an answer"
+
+LAST_S=""
+for _ in $(seq 31); do LAST_S=$(status -X POST "$BASE/p/$SLUG/responses" "${VIEWER[@]}" -d '{"data":{"a":"b"}}'); done
+assert_eq "$LAST_S $(code)" "429 rate_limited" "one visitor can't flood a page"
+
+# ---------------------------------------------------------------------------
+section "6c. live pages — outside data and keys"
+# ---------------------------------------------------------------------------
+# api.mock.test is answered in-process under the dev-mock sentinel.
+SRC="$BASE/api/drops/$SLUG/sources"
+put_source() { status -X PUT "$SRC/$1" "${AUTH[@]}" -d "$2"; }
+
+for u in http://api.mock.test/items https://127.0.0.1/ https://2130706433/ 'https://[::1]/' https://localhost/ \
+         https://db.internal/ https://user:pw@api.mock.test/ https://api.mock.test:8443/ https://x.workers.dev/; do
+  S=$(put_source bad "{\"mode\":\"feed\",\"url\":\"$u\"}")
+  assert_eq "$S" "400" "source URL refused: $u"
+done
+S=$(put_source bad '{"mode":"feed","url":"https://api.mock.test/items?api_key=abc"}'); assert_eq "$S" "400" "a key in the URL is refused"
+S=$(put_source bad '{"mode":"feed","url":"https://api.mock.test/items","interval_minutes":5}'); assert_eq "$S" "400" "feed interval has a floor"
+S=$(put_source bad '{"mode":"live","url":"https://api.mock.test/items","method":"POST"}'); assert_eq "$S" "400" "sources are GET only"
+
+S=$(put_source news '{"mode":"feed","url":"https://api.mock.test/items","fields":["items[].title"]}')
+assert_eq "$S" "200" "a feed can be added"
+assert_json "$TMP/out.json" '.data | tojson' '{"items":[{"title":"First"},{"title":"Second"}]}' "feed is fetched at once and keeps only listed fields"
+S=$(status "$BASE/p/$SLUG/data/news" "${VIEWER[@]}")
+assert_eq "$S $(jq -r '.data.items[1].title' < "$TMP/out.json")" "200 Second" "a visitor reads the stored copy"
+S=$(status "$BASE/p/$SLUG/data/news"); assert_eq "$S" "403" "data requests from outside the viewer are refused"
+S=$(status "$BASE/p/$SLUG/data/nope" "${VIEWER[@]}"); assert_eq "$S" "404" "unknown source → 404"
+for bad in redirect large text missing; do
+  put_source broken "{\"mode\":\"feed\",\"url\":\"https://api.mock.test/$bad\"}" > /dev/null
+  assert_json "$TMP/out.json" '(.data == null) and (.last_error | length > 0) and (.last_error | contains("http") | not)' 'true' "feed failure is reported: $bad"
+done
+
+S=$(status -X PUT "$BASE/api/secrets/MOCK_KEY" "${AUTH[@]}" -d '{"value":"mock-key-123","host":"api.mock.test","daily_limit":4}')
+assert_eq "$S" "200" "a key can be stored"
+status "$BASE/api/secrets" "${AUTH[@]}" > /dev/null
+assert_json "$TMP/out.json" '[.data[].name] | tojson' '["MOCK_KEY"]' "keys are listed by name"
+grep -q "mock-key-123" "$TMP/out.json" && fail "key secrecy" "value returned" || ok "a stored key is never returned"
+status "$BASE/api/secrets" "${AUTH2[@]}" > /dev/null
+assert_json "$TMP/out.json" '.data | length' '0' "other user can't see my keys"
+
+S=$(put_source k '{"mode":"live","url":"https://api.mock.test/items","auth":{"secret":"MOCK_KEY"}}'); assert_eq "$S" "400" "a keyed source must list its fields"
+S=$(put_source k '{"mode":"live","url":"https://example.com/items","auth":{"secret":"MOCK_KEY"},"fields":["a"]}'); assert_eq "$S" "400" "a key can't go to another host"
+S=$(put_source search '{"mode":"live","url":"https://api.mock.test/items?fixed=1","auth":{"secret":"MOCK_KEY"},"fields":["query","fixed","authorized"],"params":{"q":{"max_length":10}},"daily_limit":2}')
+assert_eq "$S" "200" "a live source can be added"
+LIVE=("${VIEWER[@]}" -H "X-Htmlbin-Active: 1")
+S=$(status "$BASE/p/$SLUG/data/search?q=hi" "${VIEWER[@]}"); assert_eq "$S $(code)" "403 needs_click" "a live call needs a click"
+S=$(status "$BASE/p/$SLUG/data/search?fixed=2" "${LIVE[@]}"); assert_eq "$S" "400" "a visitor can't change a fixed parameter"
+S=$(status "$BASE/p/$SLUG/data/search?q=12345678901" "${LIVE[@]}"); assert_eq "$S" "400" "parameter length is limited"
+S=$(status "$BASE/p/$SLUG/data/search?q=hi" "${LIVE[@]}")
+assert_eq "$S $(jq -c .data < "$TMP/out.json")" '200 {"query":"hi","fixed":"1","authorized":true}' "a live call sends the key and returns listed fields"
+status "$BASE/p/$SLUG/data/search?q=hi" "${LIVE[@]}" > /dev/null
+S=$(status "$BASE/p/$SLUG/data/search?q=hi" "${LIVE[@]}"); assert_eq "$S $(code)" "429 daily_quota_exceeded" "a source stops at its daily limit"
+
+put_source echo '{"mode":"feed","url":"https://api.mock.test/echo","auth":{"secret":"MOCK_KEY"},"fields":["sent"]}' > /dev/null
+assert_json "$TMP/out.json" '(.data == null) and (.last_error | contains("contained the key"))' 'true' "a reply that repeats the key is refused"
+put_source echo '{"mode":"feed","url":"https://api.mock.test/items","auth":{"secret":"MOCK_KEY"},"fields":["authorized"]}' > /dev/null
+assert_json "$TMP/out.json" '.data.authorized' 'true' "a feed can use a key"
+put_source echo '{"mode":"feed","url":"https://api.mock.test/items","auth":{"secret":"MOCK_KEY"},"fields":["authorized"]}' > /dev/null
+assert_json "$TMP/out.json" '.last_error | contains("daily limit")' 'true' "a key stops at its own daily limit"
+
+S=$(status "$SRC" "${AUTH2[@]}"); assert_eq "$S" "403" "other user can't read my sources"
+S=$(status -X PUT "$SRC/x" "${AUTH2[@]}" -d '{"mode":"feed","url":"https://api.mock.test/items"}'); assert_eq "$S" "403" "other user can't add a source"
+put_source s5 '{"mode":"feed","url":"https://api.mock.test/items"}' > /dev/null
+S=$(put_source s6 '{"mode":"feed","url":"https://api.mock.test/items"}'); assert_eq "$S $(code)" "429 quota_exceeded" "sources per drop are capped"
+S=$(status -X DELETE "$SRC/news" "${AUTH[@]}"); assert_eq "$S" "204" "a source can be removed"
+S=$(status -X DELETE "$BASE/api/secrets/MOCK_KEY" "${AUTH[@]}"); assert_eq "$S" "204" "a key can be removed"
+
+curl -s -X POST "$BASE/api/drops/$SLUG/passcode" "${AUTH[@]}" -d '{"passcode":"e2e-secret"}' > /dev/null
+S=$(status "$BASE/p/$SLUG/data/s5" "${VIEWER[@]}"); assert_eq "$S $(code)" "401 passcode_required" "a locked page's data is locked too"
+S=$(status "$BASE/p/$SLUG/data/s5" "${VIEWER[@]}" -b "$TMP/cookies"); assert_eq "$S" "200" "unlocking the page unlocks its data"
+
+# ---------------------------------------------------------------------------
 section "7. cleanup"
 # ---------------------------------------------------------------------------
 DCODE=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$BASE/api/drops/$SLUG" \
@@ -526,6 +798,10 @@ assert_eq "$GONE" "404" "after delete, /p/:slug is 404"
 
 GONE_RAW=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/p/$SLUG/raw")
 assert_eq "$GONE_RAW" "404" "after delete, /raw is 404"
+
+AGAIN=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$BASE/api/drops/$SLUG" \
+  -H "Authorization: Bearer $TOKEN")
+assert_eq "$AGAIN" "404" "deleting it again is 404"
 
 # ---------------------------------------------------------------------------
 section "results"

@@ -11,6 +11,8 @@ import {
   rateLimit,
 } from "./db";
 import { apiError } from "./errors";
+import { deleteLiveData, registerLiveApi } from "./live";
+import { purgeDrop } from "./edge-cache";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_TITLE = 200;
@@ -19,6 +21,8 @@ const MAX_CONTEXT_BYTES = 64 * 1024; // 64 KB
 const MAX_DROPS_PER_USER = 500;
 const MAX_VERSIONS_PER_DROP = 200;
 const MAX_DAILY_WRITES = 500;
+// The runtime lets one request hold 6 storage connections; more just queue.
+const KV_DELETE_CONCURRENCY = 6;
 
 // Drop-level tag bag. Same key/value shape we filter on via
 // GET /api/drops?metadata.k=v, so the key regex is also the filter-key
@@ -37,11 +41,15 @@ export const apiRoutes = new Hono<{
   Variables: Variables;
 }>();
 
-apiRoutes.use("/drops", authMiddleware);
+// In Hono "/drops/*" also matches "/drops" itself. Registering both runs the
+// auth lookup twice per request.
 apiRoutes.use("/drops/*", authMiddleware);
 apiRoutes.use("/me", authMiddleware);
-apiRoutes.use("/tokens", authMiddleware);
 apiRoutes.use("/tokens/*", authMiddleware);
+apiRoutes.use("/secrets", authMiddleware);
+apiRoutes.use("/secrets/*", authMiddleware);
+
+registerLiveApi(apiRoutes);
 
 // ───────────────────────────────────────────────────────────────────────
 // /api/me — caller's identity, with token + drop count
@@ -219,6 +227,7 @@ apiRoutes.post("/drops", async (c) => {
         passcode?: string;
         context?: string;
         metadata?: unknown;
+        responses_enabled?: unknown;
       }
     | null;
   if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
@@ -238,6 +247,9 @@ apiRoutes.post("/drops", async (c) => {
   const valid = validateCreateBody(body);
   if (valid.error)
     return apiError(c, valid.error.code, valid.error.message, 400, valid.error.details);
+
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
 
   // Optional metadata bag — store {} if omitted, validated JSON otherwise.
   let metadataRaw = "{}";
@@ -301,6 +313,9 @@ apiRoutes.post("/drops", async (c) => {
       `INSERT INTO versions (slug, version, size_bytes, context, created_at)
        VALUES (?, 1, ?, ?, ?)`
     ).bind(slug, sizeBytes, context || null, now),
+    // Its own statement, and only when asked for: deployments that haven't
+    // applied migrations/0003 yet keep publishing normally.
+    ...setResponsesEnabled(c.env.DB, slug, body.responses_enabled),
   ]);
 
   const created = await getDrop(c.env.DB, slug);
@@ -350,6 +365,7 @@ apiRoutes.put("/drops/:slug", async (c) => {
         html?: string;
         context?: string;
         metadata?: unknown;
+        responses_enabled?: unknown;
       }
     | null;
   if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
@@ -374,6 +390,9 @@ apiRoutes.put("/drops/:slug", async (c) => {
       "PUT mints a new version and requires `html`. For metadata-only edits, use PATCH.",
       400
     );
+
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
 
   // Optional metadata replace alongside the new version. null when absent,
   // JSON string when caller is updating (including {} to clear).
@@ -436,8 +455,12 @@ apiRoutes.put("/drops/:slug", async (c) => {
       title ?? null, description ?? null, metadataRaw,
       nextVersion, now, slug, user.id
     ),
+    // Its own statement, and only when asked for: deployments that haven't
+    // applied migrations/0003 yet keep publishing normally.
+    ...setResponsesEnabled(c.env.DB, slug, body.responses_enabled),
   ]);
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });
@@ -462,6 +485,7 @@ apiRoutes.patch("/drops/:slug", async (c) => {
         description?: string;
         html?: string;
         metadata?: unknown;
+        responses_enabled?: unknown;
       }
     | null;
   if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
@@ -503,6 +527,9 @@ apiRoutes.patch("/drops/:slug", async (c) => {
       { max: MAX_DESCRIPTION }
     );
 
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
+
   // Replace-whole semantics: absent → untouched, {} → cleared, {k:v} → overwrite.
   let metadataRaw: string | null = null;
   if (body.metadata !== undefined) {
@@ -524,7 +551,10 @@ apiRoutes.patch("/drops/:slug", async (c) => {
       Date.now(), slug, user.id
     )
     .run();
+  for (const q of setResponsesEnabled(c.env.DB, slug, body.responses_enabled))
+    await q.run();
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });
@@ -564,7 +594,7 @@ apiRoutes.on(["GET", "HEAD"], "/drops/:slug/versions", async (c) => {
     versions.map((v) => ({
       version: v.version,
       size_bytes: v.size_bytes,
-      has_context: !!v.context,
+      has_context: v.has_context,
       created_at: v.created_at,
       is_latest: v.version === drop.latest_version,
     }))
@@ -643,6 +673,7 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
       .run();
   }
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });
@@ -661,16 +692,26 @@ apiRoutes.delete("/drops/:slug", async (c) => {
   if (drop.user_id !== user.id)
     return apiError(c, "forbidden", "This drop belongs to another user.", 403);
 
-  for (let v = 1; v <= drop.latest_version; v++) {
-    await c.env.DROPS_KV.delete(`html:${slug}:v${v}`);
-  }
-  await c.env.DB.batch([
-    c.env.DB.prepare(`DELETE FROM versions WHERE slug = ?`).bind(slug),
-    c.env.DB.prepare(`DELETE FROM drops WHERE slug = ? AND user_id = ?`).bind(
-      slug,
-      user.id
-    ),
-  ]);
+  // Bodies first, rows last. The row is the only record that bodies exist,
+  // so if a delete fails the owner still has a drop to retry against, and a
+  // 204 always means every body is gone. waitUntil lets the work finish if
+  // the client disconnects; allSettled because `await work` already reports
+  // the error.
+  const work = (async () => {
+    await deleteBodies(c.env.DROPS_KV, slug, drop.latest_version);
+    await c.env.DB.batch([
+      c.env.DB.prepare(`DELETE FROM versions WHERE slug = ?`).bind(slug),
+      c.env.DB.prepare(`DELETE FROM drops WHERE slug = ? AND user_id = ?`).bind(
+        slug,
+        user.id
+      ),
+      // The column is there exactly when the live tables are.
+      ...(drop.responses_enabled === undefined ? [] : deleteLiveData(c.env.DB, slug)),
+    ]);
+    await purgeDrop(slug);
+  })();
+  c.executionCtx.waitUntil(Promise.allSettled([work]));
+  await work;
 
   return new Response(null, { status: 204 });
 });
@@ -720,6 +761,7 @@ apiRoutes.post("/drops/:slug/passcode", async (c) => {
       .run();
   }
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });
@@ -727,6 +769,25 @@ apiRoutes.post("/drops/:slug/passcode", async (c) => {
 // ───────────────────────────────────────────────────────────────────────
 // Helpers
 // ───────────────────────────────────────────────────────────────────────
+
+// Delete the KV bodies for v1..latest, a few at a time. Waits for every lane
+// to stop before throwing, so nothing is still running when the caller sees
+// the error.
+async function deleteBodies(
+  kv: KVNamespace,
+  slug: string,
+  latest: number
+): Promise<void> {
+  let next = 1;
+  const lane = async () => {
+    while (next <= latest) await kv.delete(`html:${slug}:v${next++}`);
+  };
+  const lanes = await Promise.allSettled(
+    Array.from({ length: KV_DELETE_CONCURRENCY }, lane)
+  );
+  const failed = lanes.find((l) => l.status === "rejected");
+  if (failed) throw failed.reason;
+}
 
 // Defensive runtime check at JSON-body boundaries: JSON.parse will happily
 // produce arrays / objects / numbers where the TS annotation says
@@ -742,6 +803,12 @@ function nonStringFields(
   );
 }
 
+function setResponsesEnabled(db: D1Database, slug: string, value: unknown) {
+  return typeof value === "boolean"
+    ? [db.prepare(`UPDATE drops SET responses_enabled = ? WHERE slug = ?`).bind(value ? 1 : 0, slug)]
+    : [];
+}
+
 // Canonical Drop JSON shape — every mutating + read endpoint returns this.
 function serializeDrop(d: Drop, publicUrl: string) {
   return {
@@ -755,6 +822,7 @@ function serializeDrop(d: Drop, publicUrl: string) {
     view_count: d.view_count,
     // Always present, default {}. Stripe-style: never omit, never undefined.
     metadata: parseMetadata(d.metadata),
+    responses_enabled: !!d.responses_enabled,
     created_at: d.created_at,
     updated_at: d.updated_at,
   };

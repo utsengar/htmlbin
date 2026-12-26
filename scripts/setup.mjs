@@ -4,7 +4,7 @@
 //
 // Usage: npm run setup
 //
-// Requires: cf logged in (`cf auth login`), Node 22.18+.
+// Requires: cf logged in (`cf auth login`), Node 22.19+.
 
 import { execSync, execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -59,7 +59,7 @@ patch(configPath, /REPLACE_WITH_KV_ID/g, kvId);
 
 console.log("→ Applying schema (local + remote) …");
 const schema = readFileSync(path.join(root, "schema.sql"), "utf8");
-execFileSync("npx", ["cf", "d1", "raw", d1Id, "--local", "--persist-to", ".wrangler/state", `--sql=${schema}`], { stdio: ["inherit", "pipe", "inherit"] });
+execFileSync("npx", ["cf", "d1", "raw", d1Id, "--local", "--persist-to", ".cloudflare/state", `--sql=${schema}`], { stdio: ["inherit", "pipe", "inherit"] });
 try {
   execFileSync("npx", ["cf", "d1", "raw", d1Id, `--sql=${schema}`], { stdio: ["inherit", "pipe", "inherit"] });
 } catch (e) {

@@ -1,4 +1,4 @@
-import { bindings, defineConfig } from "cf/config";
+import { bindings, defineConfig, triggers } from "cf/config";
 
 // Secrets (GITHUB_CLIENT_SECRET, TOKEN_PEPPER, SENTRY_DSN) are not in this
 // file. D1 migrations live in ./migrations (the `cf d1 migrations` default).
@@ -16,6 +16,15 @@ export default defineConfig({
 		observability: {
 			enabled: true,
 		},
+		// Workers Cache: cacheable GET/HEAD requests are answered without
+		// running the Worker. Responses with no Cache-Control would be kept for
+		// 2 hours, so src/index.ts defaults those to no-store.
+		cache: {
+			enabled: true,
+		},
+		// Refreshes due feeds and clears expired responses (runSchedule in
+		// src/live.ts). Only a deploy applies this; previews never run it.
+		triggers: [triggers.scheduled({ schedule: "*/5 * * * *" })],
 		domains: [
 			"htmlbin.dev",
 			"www.htmlbin.dev",

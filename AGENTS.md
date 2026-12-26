@@ -143,8 +143,8 @@ Do not add a tabbed CLI/curl alternative without user direction.
 Device-code flow:
 
 1. `POST /api/auth/start` -> `{code, verification_url, poll_token}`
-2. Human opens `/verify` and signs in with GitHub.
-3. Worker upserts by `github_user_id` and mints a token.
+2. Human opens `/verify`, signs in with GitHub, and approves the code.
+3. On approval, Worker upserts by `github_user_id` and mints a token.
 4. `GET /api/auth/poll?token=...` reveals `{api_token}` exactly once.
 5. Later calls use `Authorization: Bearer hb_...`.
 

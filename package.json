@@ -7,11 +7,11 @@
   "scripts": {
     "dev": "cf dev",
     "deploy": "cf deploy",
-    "db:apply:local": "cf d1 raw 63632af3-b786-422b-87bd-bf6e13399ec9 --local --persist-to .wrangler/state \"--sql=$(cat schema.sql)\"",
+    "db:apply:local": "cf d1 raw 63632af3-b786-422b-87bd-bf6e13399ec9 --local --persist-to .cloudflare/state \"--sql=$(cat schema.sql)\"",
     "db:apply:remote": "cf d1 raw 63632af3-b786-422b-87bd-bf6e13399ec9 \"--sql=$(cat schema.sql)\"",
-    "db:migrate:local": "cf d1 migrations apply 63632af3-b786-422b-87bd-bf6e13399ec9 --local --persist-to .wrangler/state",
+    "db:migrate:local": "cf d1 migrations apply 63632af3-b786-422b-87bd-bf6e13399ec9 --local --persist-to .cloudflare/state",
     "db:migrate:remote": "cf d1 migrations apply 63632af3-b786-422b-87bd-bf6e13399ec9",
-    "db:migrate:list:local": "cf d1 migrations list 63632af3-b786-422b-87bd-bf6e13399ec9 --local --persist-to .wrangler/state",
+    "db:migrate:list:local": "cf d1 migrations list 63632af3-b786-422b-87bd-bf6e13399ec9 --local --persist-to .cloudflare/state",
     "db:migrate:list:remote": "cf d1 migrations list 63632af3-b786-422b-87bd-bf6e13399ec9",
     "setup": "node scripts/setup.mjs",
     "stats": "node scripts/stats.mjs",
@@ -28,8 +28,8 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20260930.2",
-    "cf": "^1.0.0-beta.12",
+    "cf": "^1.4.0",
     "typescript": "5.7.2",
-    "wrangler": "4.145.0"
+    "wrangler": "4.177.0"
   }
 }

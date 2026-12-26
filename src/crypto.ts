@@ -118,6 +118,38 @@ export async function verifyUnlockToken(
   return constantTimeEqual(mac!, expected);
 }
 
+// Signs the GitHub identity shown on the approve screen, so the form that
+// comes back can't be pointed at a different account or a different code.
+// The leading tag keeps these signatures distinct from unlock tokens.
+export type Approval = {
+  code: string;
+  githubUserId: number;
+  githubLogin: string;
+  expiresAt: number;
+};
+
+export async function signApproval(a: Approval, pepper: string): Promise<string> {
+  return hmacHex(approvalMessage(a), pepper);
+}
+
+export async function verifyApproval(
+  a: Approval,
+  signature: string,
+  pepper: string
+): Promise<boolean> {
+  return constantTimeEqual(signature, await hmacHex(approvalMessage(a), pepper));
+}
+
+function approvalMessage(a: Approval): string {
+  return JSON.stringify([
+    "github-approval",
+    a.code,
+    a.githubUserId,
+    a.githubLogin,
+    a.expiresAt,
+  ]);
+}
+
 async function hmacHex(message: string, secret: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
@@ -153,4 +185,62 @@ function constantTimeEqual(a: string, b: string): boolean {
     diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
   return diff === 0;
+}
+
+// ----- Stored API keys ----------------------------------------------------
+//
+// AES-GCM under a key derived from TOKEN_PEPPER, so there is no extra Worker
+// secret to manage. Rotating the pepper makes stored keys unreadable.
+// `context` is authenticated, not secret: it ties a ciphertext to its owner,
+// name and host, so a row can't be moved to another one.
+
+async function secretsKey(pepper: string): Promise<CryptoKey> {
+  const enc = new TextEncoder();
+  const base = await crypto.subtle.importKey("raw", enc.encode(pepper), "HKDF", false, [
+    "deriveKey",
+  ]);
+  return crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new Uint8Array(0),
+      info: enc.encode("htmlbin:stored-api-keys:v1"),
+    },
+    base,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+export async function encryptSecret(
+  value: string,
+  context: string,
+  pepper: string
+): Promise<{ iv: string; ciphertext: string }> {
+  const enc = new TextEncoder();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const out = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: enc.encode(context) },
+    await secretsKey(pepper),
+    enc.encode(value)
+  );
+  return { iv: bytesToHex(iv), ciphertext: bytesToHex(new Uint8Array(out)) };
+}
+
+export async function decryptSecret(
+  row: { iv: string; ciphertext: string },
+  context: string,
+  pepper: string
+): Promise<string> {
+  const out = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: hexToBytes(row.iv),
+      additionalData: new TextEncoder().encode(context),
+    },
+    await secretsKey(pepper),
+    hexToBytes(row.ciphertext)
+  );
+  return new TextDecoder().decode(out);
 }

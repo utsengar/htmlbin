@@ -151,7 +151,11 @@ appears sparingly — it's a signal, not a treatment.
 ```css
 --page:   #F4F5F6   /* the tinted surface white cards sit on */
 --card:   #FFFFFF
---lshell: 1080px
+--lshell: 1080px  /* shell: nav, frame, capabilities, footer */
+--lcol:   760px   /* column: prompt slab, onboard block, examples */
+--lpad:   22px    /* inset for every strip and body (18px on phones) */
+--ink-soft: #6B6B6B   /* darker than the global value: that one is under
+                         4.5:1 on --page */
 ```
 
 **Rules of thumb:**
@@ -202,13 +206,16 @@ appears sparingly — it's a signal, not a treatment.
 Used by `/verify`, the viewer, the gate and `/404`. **Not** the landing.
 
 ```
-   <htmlbin> / GET /verify · v1     ● live · v1  ·  $ npm i -g …  ·  /api/onboard
+   ← <htmlbin> / GET /verify              $ npm i -g …  ·  /api/onboard
 ```
 
 - Mono 12px, transparent background, no hairline — it reads as the
   document's first line rather than a chrome strip
 - The install pill and `/api/onboard` link collapse to a single
   `@htmlbin/cli` link under 720px
+- Under 480px the `/ GET /path` part is hidden. The request line directly
+  below prints the same thing in full, so clipping it to `/veri…` only
+  added noise
 - We never write "Cloudflare" or any impl detail here — project rule
 
 ### 5.1b Landing nav (`.lnav`)
@@ -364,8 +371,10 @@ A real drop, live in an iframe, above the fold.
 - Input is a borderless field with a single `--ink` underline; underline
   becomes red on focus
 - Mono labels (uppercase, letter-spaced)
-- Primary button: filled `--ink`, mono uppercase, 12px, 5px radius;
-  hovers to red
+- Primary button: filled `--ink`, mono uppercase, 12px, `--r-sm`;
+  hovers to red. Works on `<button>` and `<a>`: the GitHub sign-in on
+  `/verify` is a link, and it shipped as plain text while the rule only
+  matched `button.primary`
 - Errors: red-tinted background with a 3px red left border, mono 14px
 
 ### 5.6 Footer (`footer.tail`)
@@ -483,7 +492,7 @@ The breadcrumb is just the document's first line. Whitespace and
 typography do the sectioning work hairlines normally would.
 
 ```
-   ← <htmlbin> / GET /verify · v1     ● live · v1 · $ npm i … · /api/onboard
+   ← <htmlbin> / GET /verify              $ npm i -g … · /api/onboard
 
    ▾ GET /verify HTTP/1.1
      host:    htmlbin.dev
@@ -524,6 +533,26 @@ minimum, so `--window-size=360,…` silently renders at 500 and crops into
 a 360px canvas. That looks exactly like broken mobile and is not. Render
 the page inside an iframe of the width you actually want, or measure
 `document.documentElement.scrollWidth` against `clientWidth`.
+
+### 6d. Alignment and fit
+
+Measurable checks. Each one was failing somewhere when it was written.
+
+- **Two left edges on the landing.** Shell (`--lshell`) or column
+  (`--lcol`), nothing in between. There used to be four. Inside a slab,
+  the strip's label and the body's text share `--lpad`.
+- **Repeated rows share columns.** If each row is its own grid, give the
+  tracks fixed widths. `min-content` or `auto` sizes per row, so the next
+  column steps in and out. Optional tags keep their column when absent.
+- **Stacked bars share a gutter.** If one changes its padding at a
+  breakpoint, so do the ones above and below it.
+- **Nested corners are concentric.** Outer radius = inner radius +
+  padding. The version menu is 4px items + 6px padding = 10px.
+- **Nothing important is clipped.** Shorten or drop a label before it
+  wraps to three lines or ends in an ellipsis. The showcase crop has to
+  finish the heading and most of the paragraph under it.
+- **Small text on `--page` uses `--ink-soft`,** never `--ink-softer`,
+  which is 2.3:1 there.
 
 ---
 
@@ -577,15 +606,11 @@ the design language.
   |---|---|---|
   | button hover / active | both surfaces | keep |
   | `reqOpen` (memo reveal, 0.18s once) | app chrome | keep |
-  | `live-pulse` (infinite, 2.6s) | **still live** on `/verify` + viewer via `pageHead()` | **should go** |
   | `hero-word-in` (staggered H1 fade) | **dead CSS** — no view emits `.wf` any more | delete |
 
-  The pulse is gone from the landing only because the landing stopped
-  using `pageHead()`, not because anyone removed it. An infinite pulsing
-  dot is a named AI tell and reports no variance (§7, "no status
-  indicator without variance"). Retiring it means editing
-  `chrome.ts`'s `.live-pill` markup and the `.live-dot::after` rule,
-  which touches two pages — worth doing, not done yet.
+  The pulsing `live · v1` pill is gone from every page. It reported no
+  variance ("no status indicator without variance", above), and it pushed
+  the breadcrumb onto a second line. Don't bring it back.
 - **No purple-blue gradients.** Period. See §3 for the only two
   gradients that exist and why.
 
@@ -734,9 +759,6 @@ Everything below is verified against the code, not guessed. This list
 exists because the doc once described a page that hadn't shipped, and a
 later audit trusted the doc and reached a confidently wrong conclusion.
 
-- **`live-pulse` still runs** on `/verify` and the viewer. §7 explains
-  why it should go; retiring it means editing `chrome.ts` and the
-  `.live-dot::after` rule.
 - **Dead CSS:** `.hero`, `.hero h1 .wf`, `@keyframes hero-word-in`,
   `.hero-sub`, `.prompt*` (`.prompt-chrome`, `.prompt-mark`,
   `.prompt-cue`, `.prompt-aftermath`, `.tabs`, `.tab`, `.tab-panel`),

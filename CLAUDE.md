@@ -121,6 +121,10 @@ CSS edit, so the edge cache busts on deploy without a manual version
 change. Per-page overrides should stay tiny. Don't hard-code
 `/style.css` in new views; import the constant.
 
+Pages inline the stylesheet through `STYLE_INLINE`, which strips comments
+and collapses whitespace (`compactCss()`), so comment freely in
+`styles.ts`. `/style.css` still serves the commented source.
+
 **Landing content lives in `src/views/landing.ts`:**
 
 - `EXAMPLES` — the hand-curated "a few pages people have published" list.
@@ -150,10 +154,11 @@ Modeled on OAuth device-code (think `gh auth login`):
 1. `POST /api/auth/start` → `{code, verification_url, poll_token}`
 2. Agent prints code + URL to human
 3. Human opens URL, signs in with **GitHub** — we ask for `read:user`
-   only (public username + numeric id). The Worker upserts a user row
-   by `github_user_id` (UNIQUE) and mints a token in the same callback.
-4. `GET /api/auth/poll?token=…` → `{api_token}` revealed exactly once
-5. `Authorization: Bearer hb_…` thereafter
+   only (public username + numeric id).
+4. Human checks the code and clicks **Approve agent**. Only then does the
+   Worker upsert a user row by `github_user_id` (UNIQUE) and mint a token.
+5. `GET /api/auth/poll?token=…` → `{api_token}` revealed exactly once
+6. `Authorization: Bearer hb_…` thereafter
 
 **Why GitHub, not Turnstile:** Turnstile only proved a human was on the
 page. It did nothing about the same human re-running the flow forever
@@ -163,15 +168,28 @@ stick. Creating a second GitHub account has real friction (rate limits,
 email verification, account age) which is the point.
 
 **Cross-machine:** sign in with the same GitHub account on the new
-device. The callback finds the existing user by `github_user_id` and
+device. Approving finds the existing user by `github_user_id` and
 mints a new token attached to the same `user_id`. The old "paste an
 existing hb_… token" UX was deleted in the same change.
 
-**Routes:** `/auth/github/start` and `/auth/github/callback` live in
+**Routes:** `/auth/github/start`, `/auth/github/callback` and
+`/auth/github/approve` live in
 `src/github-oauth.ts`. State binding to the verification row uses the
 verify code as the OAuth `state` param — it's already a short-lived,
 single-use secret. The callback re-checks `verifications.status` after
 GitHub returns, in case the row expired during the round-trip.
+Both GitHub calls time out after 10 s each (headers and body) and show the
+"Couldn't reach GitHub" page. No token is minted and the request stays
+pending, so the same link works for another try until it expires. That try
+goes through GitHub again and gets a new OAuth code.
+
+**Never mint a token in the callback.** Signing in proves who the human
+is, not that they started this request, and GitHub usually skips its own
+consent screen for returning users. The callback only renders the approve
+screen. Its form carries the GitHub identity signed with `TOKEN_PEPPER`,
+and `approveVerification()` in `src/db.ts` mints and marks the row in one
+transaction. "Decline" sets the row to `expired`, a status agents already
+handle.
 
 **Bindings:** `GITHUB_CLIENT_ID` is a public `[vars]` entry in
 `cloudflare.config.ts`. `GITHUB_CLIENT_SECRET` is a Worker secret
@@ -221,6 +239,12 @@ lists the three endpoints and the token path.
 
 `buildOnboardJson()` and `buildOnboardText()` both live in `onboard.ts`
 and must stay in sync when the protocol changes.
+
+**Every POST/PUT example that carries HTML uploads it from a file.** Never
+show the page inline in a `-d '{…}'` body: agents copy it and retype the
+whole page for each edit. The recipes are in `publish.from_file` and
+`iterate.new_version.from_file`, the markdown variant, and both copies of the
+skill. The e2e script runs the descriptor's commands as served.
 
 ## API design conventions (locked pre-launch)
 
@@ -305,6 +329,13 @@ current head.
 `?v=N` query param on the viewer + raw routes pins to a specific
 version. Default = latest.
 
+**Deleting a drop: KV bodies first, D1 rows last.** The row is the only
+record that the bodies exist. If a body delete fails, the owner gets a 500
+and can send the same DELETE again. Deleting the rows first would answer
+faster, but a crash could then strand HTML that nobody can find or remove.
+Bodies go 6 at a time because that is the runtime's limit on open
+connections per request, and the KV binding has no bulk delete.
+
 ## Mobile safety net (injected into every served drop)
 
 The skill in `skills/htmlbin/SKILL.md` tells agents to author mobile-safe
@@ -338,6 +369,56 @@ If you ever change the CSS in `safety-net.ts`, also update:
 The e2e test asserts both `data-htmlbin-safety` and the injected
 `name="viewport"` are present on `/p/:slug/raw`.
 
+## Published pages are sandboxed everywhere
+
+`src/sandbox.ts` holds one policy, used by the viewer's `<iframe sandbox>` and
+by the CSP `sandbox` directive on `/p/:slug/raw`. Published pages therefore
+always get an opaque origin, in the viewer, in the landing showcase, and when
+the raw URL is opened directly. **Never add `allow-same-origin`.** As a result
+`localStorage` and cookies don't work inside a drop on either route.
+
+## Live pages (answers + outside data)
+
+A drop that loads `/page.js` can collect answers and read named data sources.
+`src/live.ts` has the routes and cron, `src/upstream.ts` makes every outside
+call, `src/page-script.ts` is the helper.
+
+**Request path:** page → `postMessage` → viewer → `/p/:slug/...`. The page has
+an opaque origin and can't call us itself, which is why CORS stays off. The
+viewer accepts messages only from its own iframe, and only two kinds. So live
+features work at `/p/:slug` and not on `/raw`.
+
+Rules to keep:
+
+- **A page never supplies a URL.** The owner fixes host, path and method; a
+  visitor only fills declared query params. `GET` only for now.
+- **Keys go in a header, never a URL**, because URLs reach logs and Sentry
+  traces. Each key is tied to one host. Error messages never include a URL,
+  header or reply body.
+- **`fields` is required with a key**, since anyone with the link sees the result.
+- **Daily caps use `spend()`**, one atomic statement. `rateLimit()` is
+  best-effort and only for per-visitor smoothing.
+- **Answers are untrusted.** The API says so in `notice`, and the skill repeats
+  it. Visitors can never read answers back.
+- **The viewer shows where answers go** and refuses to send if it was rendered
+  without that notice. It also needs a click, so a page can't send on load.
+- The human enters keys in their own terminal, not in chat. No key UI (rule 4).
+
+Feeds run from the `[triggers]` cron every 5 minutes, at most 40 per run.
+`cf workers versions create` doesn't apply triggers, so **previews never run
+the schedule**; a feed is still fetched once when it is saved.
+
+**Migration order:** apply `migrations/0003-live-pages.sql` to production before
+merging. Code without the tables still publishes, reads and deletes drops, but
+live endpoints return 500.
+
+Local tests can't reach real APIs, so under the `dev-mock` sentinel the host
+`api.mock.test` is answered by `src/mock-upstream.ts`.
+
+Not built: a public report link, a separate domain for published pages, `POST`
+sources (so no AI chat), and CLI commands. The new error codes need mirroring
+in the CLI repo.
+
 ## Passcode (soft share gate)
 
 Drops can be gated by a **passcode** (renamed from "password" in May 2026 —
@@ -367,6 +448,12 @@ agent's reasoning trace, prompt, or thinking that produced the version.
 The viewer exposes it under a discreet "context" disclosure when present.
 **Opt-in per request — agents must only include it when the human has
 agreed; it can be sensitive.**
+
+The panel is written *after* the iframe in the viewer's HTML: context can
+be 64 KB, and the browser can't request the drop until it reaches the
+iframe tag. The toggle moves the panel above the iframe on first open, so
+reading and tab order are unchanged. Never move the iframe itself — that
+reloads the drop.
 
 ## Drop metadata (owner-side tag bag)
 
@@ -607,10 +694,14 @@ WASM gotchas (don't relitigate):
 - Geist + Geist Mono are fetched once from jsDelivr `@fontsource/geist`,
   cached in module memory, then bundled into a single KV blob
   (`og-fonts:v1`) so cold starts only do the network fetch once per
-  edge node lifetime.
+  edge node lifetime. The fetch gives up after 5 s and the route falls
+  back to the SVG; failures are not cached.
 - Rendered PNGs are KV-cached per slug+version
   (`og-png:<slug>:v<n>:<rev>`) and per landing
   (`og-png:landing:v<rev>`). Bump the `:rev` suffix to invalidate.
+- Always render through `rasterize()`, which calls `free()` on the resvg
+  objects. WASM memory isn't garbage-collected here, so skipping it leaks
+  about 3 MB per render.
 - If satori or resvg fail at request time, the route redirects to the
   SVG variant so social cards never hard-fail. `?debug=1` on the route
   surfaces the underlying error.
@@ -619,10 +710,10 @@ WASM gotchas (don't relitigate):
 the SVG is the lightweight fallback + per-tab rendering source; the
 PNG is what social platforms actually consume.
 
-## CLI: `cf` (beta) — every command runs through it
+## CLI: `cf` — every command runs through it
 
 Every npm script, CI step and doc command uses Cloudflare's `cf` CLI
-(npm `cf`, open beta since Sept 2026, Node >= 22.18; CI uses Node 22).
+(npm `cf`, 1.4, Node >= 22.19; CI uses Node 22).
 There is no `wrangler.toml` and no script calls Wrangler.
 
 **Wrangler is still an npm dependency, and has to be.** `cf` builds by
@@ -656,19 +747,19 @@ build dependency of `cf`, not a CLI we use.
   errors "no local equivalent"). Use `raw` for anything local.
 - **Pass SQL as `--sql=…`, not `--sql …`.** `schema.sql` starts with `--`,
   which the CLI parser otherwise reads as a flag.
-- **Local state is `.wrangler/state`, and that's fixed.** `cf dev` ignores
-  `--persist-to` (both as its own flag and forwarded after `--`); its
-  bundled Wrangler always writes the Worker's local D1/KV there. So every
-  local `cf d1` command passes `--persist-to .wrangler/state` to hit the
-  same database. The directory name is the only Wrangler-named thing left.
+- **Local state is `.cloudflare/state`** (cf 1.x; the betas used
+  `.wrangler/state`). `cf dev` keeps the Worker's local D1/KV there, so
+  every local `cf d1` command passes `--persist-to .cloudflare/state` to hit
+  the same database.
 - **Two logins for `cf dev`.** The AI binding runs remotely through the
   bundled Wrangler, which keeps its own auth. Run `cf auth login` *and*
   `npm exec -- wrangler login` once (or set `CLOUDFLARE_API_TOKEN`);
   otherwise `cf dev` dies with `Failed to fetch auth token` /
   `[object Object]`.
-- **Version pins.** `cf` needs Wrangler >= 4.136; we use 4.145 because
-  4.136 and 4.140 pull `undici@7.29.0` (high-severity advisory), which fails
-  the CI `npm audit` gate through `@sentry/cloudflare`'s wrangler peer.
+- **Versions.** `cf` 1.4 builds through Wrangler; we use 4.177 because
+  4.148 and older pull packages with high-severity advisories, which fail the
+  CI `npm audit` gate through `@sentry/cloudflare`'s wrangler peer. Bump the
+  two together: the cf beta can't read the build output of newer Wranglers.
   `@cloudflare/workers-types` is pinned to an exact 5.x release a few days
   old because the Socket firewall blocks packages published the same day;
   Sentry >= 10.76 is needed for the workers-types 5 peer range.
@@ -743,7 +834,7 @@ serve more static files), the steps:
 1. `mv assets/fonts public/fonts`
 2. Add the static-assets directory to `cloudflare.config.ts`
 3. Delete `src/fonts.ts` and `src/fonts-data.ts`
-4. Remove the `/fonts/:name` route + `FONTS` import in `src/index.ts`
+4. Remove the `/fonts/:name` route + `getFont` import in `src/index.ts`
 5. Move `FONT_FACE_CSS` into `src/styles.ts` as an inline string
    (or keep it where it is in a renamed file)
 
@@ -784,6 +875,10 @@ Mandatory loop for every change:
 5. Hand the preview URL to the user, wait for explicit approval.
 6. Merge the PR → production deploys automatically.
 
+Changes that touch only root `*.md`, `docs/`, `patterns/`, `skills/` or
+`scripts/` skip the workflow: none of those paths are in the Worker bundle,
+so there is no preview URL to wait for. Review the diff and merge.
+
 Concurrency cancels superseded PR runs but never cancels a mid-flight
 `main` deploy. The only secret in GitHub is `CLOUDFLARE_API_TOKEN`
 (template "Edit Cloudflare Workers"). Worker secrets (`TOKEN_PEPPER`,
@@ -821,10 +916,13 @@ yourself wanting that, stop and ask the user first.
   whitelists (`user_id` matches `/^[A-Za-z0-9_-]{1,64}$/`, `slug`
   matches `/^[A-Za-z0-9]{6,12}$/`, window is a fixed enum) before SQL
   interpolation because `cf d1 raw --sql` doesn't accept bind params.
-- 30s in-memory query cache so click-around doesn't re-hit remote D1.
-- **`cf` invocation:** both the server and `stats.mjs` run
-  `node_modules/.bin/cf d1 raw <db-id> --sql=…` and zip the returned
-  `columns` + `rows` arrays into objects.
+- **`cf` invocation:** the server and `stats.mjs` share `scripts/d1.mjs`.
+  `runQueries([...])` sends every statement in one `cf d1 raw` call, because
+  each start is expensive; don't go back to one call per query. With
+  `--local`, `cf` returns only the last statement's rows, so there it runs
+  one process per statement.
+- 30s in-memory query cache so click-around doesn't re-hit remote D1. Time
+  cutoffs are rounded to 30s (`queryNow()`) because the SQL is the cache key.
 - Vanilla HTML/JS/CSS, no build step, no new npm dependencies. SVG bar
   charts hand-rolled.
 - Routes are hash-based: `#/` overview, `#/u/<user_id>` user detail,
@@ -839,7 +937,7 @@ yourself wanting that, stop and ask the user first.
   callback with `?mock_login=<x>`. The deterministic mock id derives
   from SHA-256 of the login. Production uses real OAuth app credentials
   from `github.com/settings/applications/new`.
-- **D1** in local mode is in `.wrangler/state/` (where `cf dev` keeps it).
+- **D1** in local mode is in `.cloudflare/state/` (where `cf dev` keeps it).
   Run `npm run db:apply:local` after schema changes. For column-only
   changes against an existing DB, write a new file in `migrations/`
   and run `npm run db:migrate:local` / `:remote`. The migration scripts
@@ -863,6 +961,23 @@ yourself wanting that, stop and ask the user first.
   CLI, any direct `curl`/`fetch`, and the e2e script must send a UA
   (we use `htmlbin-cli/<version>`). Local `cf dev` doesn't sit
   behind that ruleset so it only bites against `htmlbin.dev` itself.
+
+## Edge caching
+
+`cache: { enabled: true }` in `cloudflare.config.ts` puts Workers Cache in front of the
+Worker, so a cacheable GET/HEAD is answered without running any of our code.
+Rules, enforced by middleware in `src/index.ts`:
+
+- **Opt-in.** A response without `Cache-Control` gets `private, no-store`.
+  Cloudflare's own default would keep it for 2 hours.
+- **Public `/p/*` responses are stored for 60s** and tagged `drop-<slug>`.
+  Anything that changes a drop must call `purgeDrop()` (`src/edge-cache.ts`)
+  before responding. Purges can be rate-limited, so 60s is the worst case for
+  a stale copy, including right after a passcode is set. Don't raise the TTL
+  without revisiting that.
+- `view_count` is a lower bound: views served from cache aren't counted.
+- A URL that picks its body from a request header needs `Vary`.
+- Every deploy starts with an empty cache, so no purge is needed for copy edits.
 
 ## Observability (Sentry)
 
@@ -929,7 +1044,7 @@ URLs work without any DSN.
 src/
   index.ts          ─ Hono routes (/, /verify, /p/:slug, +discoverability)
   auth.ts           ─ device-code flow + Bearer middleware
-  github-oauth.ts   ─ /auth/github/start + /auth/github/callback
+  github-oauth.ts   ─ /auth/github/start, /callback, /approve
   drops.ts          ─ /api/drops CRUD with versioning + context
   onboard.ts        ─ /api/onboard JSON descriptor + markdown walkthrough
   skill.ts          ─ /.well-known/agent-skills/* (Agent Skills RFC v0.2.0)
@@ -938,7 +1053,13 @@ src/
   slug.ts           ─ 9-char base62 id generator
   db.ts             ─ D1 helpers + rate limiter
   discoverability.ts─ robots.txt, llms.txt, sitemap, agent-card, openapi, api-catalog
+  live.ts           ─ answers, data sources, stored keys, cron
+  upstream.ts       ─ the only code that calls third-party APIs
+  mock-upstream.ts  ─ fake API for dev-mock and e2e
+  page-script.ts    ─ /page.js helper for published pages
+  edge-cache.ts     ─ per-drop cache tag + purge
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
+  sandbox.ts        ─ sandbox policy for published pages (viewer iframe + raw CSP)
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)
   types.ts          ─ shared types
   views/
@@ -947,7 +1068,7 @@ src/
     og-image.ts     ─ inline SVG OG card (1200×630) — fallback / per-tab source
     og-png.ts       ─ satori + resvg-wasm PNG renderer (landing + per-drop)
     landing.ts      ─ /
-    verify.ts       ─ /verify — single "Sign in with GitHub" button
+    verify.ts       ─ /verify — GitHub sign-in, then approve or decline
     viewer.ts       ─ /p/:slug viewer + passcode gate (soft share gate, not encryption)
 
 skills/
@@ -957,6 +1078,7 @@ patterns/           ─ human-browsable canonical pattern markdown — source of
   pr-explainer.md       ─ "explain this PR / summarize this diff"
   summary-roundup.md    ─ discussion summaries, weekly status, incident timelines
   plan-spec-explainer.md─ plan.md / spec.md publishing
+  review-page.md        ─ ask people for a decision, collect answers
   session-explainer.md  ─ agent session writeups — problem, approach, dead ends
   session-explainer.template.html ─ required skeleton for the above (prescriptive)
   # Mirrored byte-for-byte into src/patterns.ts (wrangler .md-import gotcha).
@@ -972,6 +1094,7 @@ scripts/
   setup.mjs         ─ provisions D1 + KV, applies schema, sets pepper
   agent-e2e.sh      ─ full functional test
   stats.mjs         ─ text-based stats snapshot (npm run stats)
+  d1.mjs            ─ read-only D1 queries for stats and the dashboard
   dashboard/        ─ local-only operator web UI (npm run dashboard)
     server.mjs        ─ http server + `cf d1 raw` subprocess proxy
     index.html / app.js / style.css  ─ vanilla SPA, no build step
@@ -1001,6 +1124,7 @@ system works.
 - 64 KB / context per version
 - 200 versions / drop
 - 60 writes / minute / token
+- 10 passcode attempts / minute / drop / IP
 - 500 writes / day / token
 - 500 drops / account
 - 10-min TTL on verification codes
