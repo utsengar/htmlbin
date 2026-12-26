@@ -11,8 +11,10 @@ import {
   rateLimit,
 } from "./db";
 import { apiError } from "./errors";
+import { registerConnectorApi } from "./connectors";
 import { deleteLiveData, registerLiveApi } from "./live";
 import { purgeDrop } from "./edge-cache";
+import { deleteRepo } from "./git";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_TITLE = 200;
@@ -48,8 +50,11 @@ apiRoutes.use("/me", authMiddleware);
 apiRoutes.use("/tokens/*", authMiddleware);
 apiRoutes.use("/secrets", authMiddleware);
 apiRoutes.use("/secrets/*", authMiddleware);
+apiRoutes.use("/connect/*", authMiddleware);
+apiRoutes.use("/connectors/*", authMiddleware);
 
 registerLiveApi(apiRoutes);
+registerConnectorApi(apiRoutes);
 
 // ───────────────────────────────────────────────────────────────────────
 // /api/me — caller's identity, with token + drop count
@@ -655,6 +660,8 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
       409
     );
 
+  // The git copy first: its history would still hold the deleted page.
+  await deleteRepo(c.env, slug);
   await c.env.DROPS_KV.delete(`html:${slug}:v${n}`);
   await c.env.DB.prepare(
     `DELETE FROM versions WHERE slug = ? AND version = ?`
@@ -673,6 +680,8 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
       .run();
   }
 
+  // Again, in case someone cloned while the version was being removed.
+  await deleteRepo(c.env, slug);
   await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
@@ -698,6 +707,7 @@ apiRoutes.delete("/drops/:slug", async (c) => {
   // the client disconnects; allSettled because `await work` already reports
   // the error.
   const work = (async () => {
+    await deleteRepo(c.env, slug);
     await deleteBodies(c.env.DROPS_KV, slug, drop.latest_version);
     await c.env.DB.batch([
       c.env.DB.prepare(`DELETE FROM versions WHERE slug = ?`).bind(slug),
@@ -708,6 +718,7 @@ apiRoutes.delete("/drops/:slug", async (c) => {
       // The column is there exactly when the live tables are.
       ...(drop.responses_enabled === undefined ? [] : deleteLiveData(c.env.DB, slug)),
     ]);
+    await deleteRepo(c.env, slug); // again, in case of a clone meanwhile
     await purgeDrop(slug);
   })();
   c.executionCtx.waitUntil(Promise.allSettled([work]));

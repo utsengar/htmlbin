@@ -237,13 +237,14 @@ export function declinedPage(env: Bindings): string {
   );
 }
 
-function wrapPage(
+export function wrapPage(
   env: Bindings,
   title: string,
   re: string,
   verb: string,
   path: string,
-  body: string
+  body: string,
+  opts: { scripts?: boolean } = {}
 ): string {
   const date = new Date().toLocaleDateString("en-US", {
     year: "numeric",
@@ -268,8 +269,7 @@ function wrapPage(
 <title>${escapeHtml(title)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 ${STYLE_INLINE}
-<script src="/sentry.js" defer></script>
-<link rel="preload" as="font" type="font/woff2" href="/fonts/Geist-700.woff2" crossorigin="anonymous" />
+${opts.scripts === false ? "" : `<script src="/sentry.js" defer></script>\n`}<link rel="preload" as="font" type="font/woff2" href="/fonts/Geist-700.woff2" crossorigin="anonymous" />
 <link rel="preload" as="font" type="font/woff2" href="/fonts/GeistMono-500.woff2" crossorigin="anonymous" />
 </head>
 <body>
@@ -286,7 +286,7 @@ ${pageHead({ verb, path })}
 function stripScheme(url: string): string {
   return url.replace(/^https?:\/\//, "");
 }
-function escapeHtml(s: string): string {
+export function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
