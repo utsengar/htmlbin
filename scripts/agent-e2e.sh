@@ -205,6 +205,15 @@ grep -q "^## Make it feel like" "$TMP/skill.md" \
   && ok "SKILL.md documents brand sensing" \
   || fail "skill brand sensing" "missing"
 
+# Edge cache policy: opt-in only, and negotiated URLs must vary.
+header() { curl -sI "$BASE$1" | tr -d '\r' | grep -i "^$2:" | head -1; }
+assert_contains "$(header / cache-control)" "s-maxage" "GET / is edge-cacheable"
+assert_contains "$(header / vary)" "Accept" "GET / varies on Accept"
+assert_contains "$(header /verify cache-control)" "no-store" "/verify is never cached"
+assert_contains "$(header '/api/auth/poll?token=x' cache-control)" "no-store" "/api/auth/poll is never cached"
+assert_contains "$(header /api/me cache-control)" "no-store" "/api/me is never cached"
+assert_contains "$(header /p/nothere1 cache-control)" "no-store" "404s are never cached"
+
 # ---------------------------------------------------------------------------
 section "2. agent onboarding"
 # ---------------------------------------------------------------------------
@@ -464,6 +473,10 @@ assert_contains "$ERR_FILT" "invalid_arg" "bad filter key on GET → invalid_arg
 # Tidy up the metadata test drop so the account count stays clean
 curl -s -X DELETE "$BASE/api/drops/$SLUG_M" -H "Authorization: Bearer $TOKEN" > /dev/null
 
+# Public drops get a short, tagged edge TTL; locked ones are checked below.
+assert_contains "$(header "/p/$SLUG" cloudflare-cdn-cache-control)" "max-age=60" "public viewer has a 60s edge TTL"
+assert_contains "$(header "/p/$SLUG/raw" cache-tag)" "drop-$SLUG" "raw HTML carries the drop's cache tag"
+
 # ---------------------------------------------------------------------------
 section "5. passcode lifecycle"
 # ---------------------------------------------------------------------------
@@ -478,6 +491,9 @@ assert_eq "$LC" "302" "locked /raw returns 302"
 GATE=$(curl -s "$BASE/p/$SLUG")
 assert_contains "$GATE" "locked" "viewer shows passcode gate when locked"
 assert_contains "$GATE" "soft gate" "gate explains the lock"
+
+assert_contains "$(header "/p/$SLUG" cloudflare-cdn-cache-control)" "no-store" "locked gate is not edge-cached"
+assert_contains "$(header "/p/$SLUG/raw" cloudflare-cdn-cache-control)" "no-store" "locked raw redirect is not edge-cached"
 
 WRONG=$(curl -s -X POST "$BASE/p/$SLUG/unlock" \
   -H "Content-Type: application/x-www-form-urlencoded" --data-urlencode "passcode=nope")
@@ -506,6 +522,21 @@ SHORT=$(curl -s -X POST "$BASE/api/drops/$SLUG/passcode" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"passcode":"ab"}')
 assert_contains "$SHORT" "passcode_too_short" "passcode < 4 chars rejected"
+
+# Attempts are capped at 10/min per drop + IP. 22 tries exceed the cap even if
+# the loop straddles a minute boundary.
+curl -s -o /dev/null -X POST "$BASE/api/drops/$SLUG/passcode" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"passcode":"hunter2"}'
+LIMITED=""
+for _ in $(seq 1 22); do
+  LIMITED=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/p/$SLUG/unlock" -d "passcode=wrong")
+  [ "$LIMITED" = "429" ] && break
+done
+assert_eq "$LIMITED" "429" "repeated wrong passcodes → 429"
+curl -s -o /dev/null -X POST "$BASE/api/drops/$SLUG/passcode" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"passcode":""}'
 
 # ---------------------------------------------------------------------------
 section "6. ownership + validation (second user)"

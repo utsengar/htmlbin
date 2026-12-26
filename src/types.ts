@@ -70,3 +70,13 @@ export type Version = {
   context: string | null;
   created_at: number;
 };
+
+// What listVersions returns. `context` is null except for the one version
+// the caller asked for; `has_context` is accurate for all of them.
+export type VersionSummary = {
+  version: number;
+  size_bytes: number;
+  has_context: boolean;
+  context: string | null;
+  created_at: number;
+};
