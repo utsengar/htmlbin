@@ -315,6 +315,13 @@ current head.
 `?v=N` query param on the viewer + raw routes pins to a specific
 version. Default = latest.
 
+**Deleting a drop: KV bodies first, D1 rows last.** The row is the only
+record that the bodies exist. If a body delete fails, the owner gets a 500
+and can send the same DELETE again. Deleting the rows first would answer
+faster, but a crash could then strand HTML that nobody can find or remove.
+Bodies go 6 at a time because that is the runtime's limit on open
+connections per request, and the KV binding has no bulk delete.
+
 ## Mobile safety net (injected into every served drop)
 
 The skill in `skills/htmlbin/SKILL.md` tells agents to author mobile-safe

@@ -721,6 +721,10 @@ assert_eq "$GONE" "404" "after delete, /p/:slug is 404"
 GONE_RAW=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/p/$SLUG/raw")
 assert_eq "$GONE_RAW" "404" "after delete, /raw is 404"
 
+AGAIN=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$BASE/api/drops/$SLUG" \
+  -H "Authorization: Bearer $TOKEN")
+assert_eq "$AGAIN" "404" "deleting it again is 404"
+
 # ---------------------------------------------------------------------------
 section "results"
 # ---------------------------------------------------------------------------
