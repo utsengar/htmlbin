@@ -7,6 +7,10 @@ import { apiRoutes } from "./drops";
 import { buildOnboardJson, buildOnboardText } from "./onboard";
 import { landingPage } from "./views/landing";
 import { verifyPage } from "./views/verify";
+import { hostHtmlFreePage } from "./views/hostHtmlFree";
+import { shareHtmlFilePage } from "./views/shareHtmlFile";
+import { howToShareHtmlPage } from "./views/howToShareHtml";
+import { previewHtmlPage } from "./views/previewHtml";
 import { viewerPage, passcodeGatePage } from "./views/viewer";
 import { FAVICON_SVG } from "./views/favicon";
 import { OG_SVG, dropOgSvg } from "./views/og-image";
@@ -136,6 +140,25 @@ app.use("*", async (c, next) => {
     );
   }
   await next();
+});
+
+// ----- SEO content pages (app-chrome documents, indexable) -----------------
+// One route per target query cluster.
+app.on(["GET", "HEAD"], "/host-html-free", (c) => {
+  c.header("Cache-Control", "public, max-age=60, s-maxage=300");
+  return c.html(hostHtmlFreePage(c.env));
+});
+app.on(["GET", "HEAD"], "/share-html-file", (c) => {
+  c.header("Cache-Control", "public, max-age=60, s-maxage=300");
+  return c.html(shareHtmlFilePage(c.env));
+});
+app.on(["GET", "HEAD"], "/how-to-share-html", (c) => {
+  c.header("Cache-Control", "public, max-age=60, s-maxage=300");
+  return c.html(howToShareHtmlPage(c.env));
+});
+app.on(["GET", "HEAD"], "/preview-html", (c) => {
+  c.header("Cache-Control", "public, max-age=60, s-maxage=300");
+  return c.html(previewHtmlPage(c.env));
 });
 
 // ----- Public landing -----------------------------------------------------

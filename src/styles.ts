@@ -80,7 +80,9 @@ a:hover { color: var(--red); text-decoration-color: var(--red); }
 }
 .crumb {
   display: inline-flex; align-items: center; gap: 8px;
-  flex-wrap: wrap;
+  /* Never wrap the path under the wordmark on long-path pages; .path
+     ellipsizes instead. */
+  flex-wrap: nowrap;
   min-width: 0;
 }
 .crumb .wordmark {
@@ -113,7 +115,7 @@ a:hover { color: var(--red); text-decoration-color: var(--red); }
 .crumb .path {
   color: var(--ink); font-weight: 400;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  max-width: 26ch;
+  max-width: 26ch; min-width: 0;
 }
 .crumb .ver {
   color: var(--ink-softer);
@@ -363,6 +365,99 @@ code, .mono {
 .lede {
   font-size: 19px; line-height: 1.5; color: var(--ink);
   margin-bottom: 24px; max-width: 56ch;
+}
+
+/* ---------- content pages (guides) ----------
+   Long-form documents in the app chrome. Same voice as the manifesto
+   pattern (h1.title / h2.section below) but element-scoped under .doc
+   so guide markup stays semantic — bare h1/h2/h3/pre/li have no global
+   styles in this sheet, by design. .body p and .lede above still apply.
+   Sectioning is whitespace + the mono section label, never rules (§6b). */
+.doc h1 {
+  font-family: var(--sans);
+  font-size: clamp(36px, 5vw, 52px);
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 0 0 16px;
+}
+.doc h2 {
+  font-family: var(--mono);
+  font-size: 12px; letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--red);
+  font-weight: 500;
+  margin: 48px 0 16px;
+}
+.doc h3 {
+  font-size: 17px; font-weight: 600; color: var(--ink);
+  margin: 32px 0 8px;
+}
+.doc ol, .doc ul {
+  margin: 0 0 24px; padding-left: 24px;
+  max-width: 64ch;
+}
+.doc li {
+  font-size: 17px; line-height: 1.65; color: var(--ink-2);
+  margin-bottom: 10px;
+}
+.doc li strong { color: var(--ink); font-weight: 600; }
+/* Code samples get the same dark slab as .prompt, minus the chrome bar:
+   a guide snippet is reference, not a copy target with tabs. Long lines
+   scroll inside the slab (§6c), never widen the document. */
+.doc pre {
+  background: var(--code-bg);
+  color: var(--code-fg);
+  border-radius: var(--r-lg);
+  box-shadow: 0 1px 0 rgba(0,0,0,0.05);
+  padding: 18px 22px;
+  margin: 0 0 24px;
+  overflow-x: auto;
+}
+.doc pre code {
+  font-family: var(--mono);
+  font-size: 13.5px; line-height: 1.7;
+  font-weight: 400; color: inherit;
+  background: none; border: none; padding: 0;
+  white-space: pre;
+}
+/* /preview-html tool surfaces: editor slab, render button, output frame. */
+.doc label.mono, .doc .preview-status {
+  display: block;
+  font-family: var(--mono); font-size: 12px;
+  color: var(--ink-soft); letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin: 0 0 10px;
+}
+.doc textarea.code-input {
+  display: block; width: 100%;
+  background: var(--code-bg); color: var(--code-fg);
+  border: none; border-radius: var(--r-lg);
+  box-shadow: 0 1px 0 rgba(0,0,0,0.05);
+  padding: 18px 22px;
+  font-family: var(--mono); font-size: 13.5px; line-height: 1.7;
+  resize: vertical;
+  margin: 0 0 16px;
+}
+.doc textarea.code-input:focus-visible {
+  outline: 1px dashed var(--red); outline-offset: 4px;
+}
+.doc button.btn {
+  background: var(--red); color: #fff;
+  border: none; border-radius: var(--r-sm);
+  padding: 11px 18px;
+  font: 600 13px/1 var(--mono);
+  letter-spacing: 0.04em; text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.doc button.btn:hover { background: var(--red-press); }
+.doc .preview-frame-wrap { margin: 8px 0 24px; }
+.doc iframe#preview-frame {
+  display: block; width: 100%; height: 420px;
+  border: 1px solid var(--rule); border-radius: var(--r-lg);
+  background: #fff;
 }
 
 /* Big typographic anchor on the landing — gives the page a single focal
