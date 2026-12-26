@@ -273,7 +273,7 @@ ${opts.scripts === false ? "" : `<script src="/sentry.js" defer></script>\n`}<li
 <link rel="preload" as="font" type="font/woff2" href="/fonts/GeistMono-500.woff2" crossorigin="anonymous" />
 </head>
 <body>
-${pageHead({ verb, path })}
+${pageHead({ verb, path, scripts: opts.scripts })}
 <main>
   ${memo}
   <hr class="rule" />

@@ -120,7 +120,7 @@ export function connectPage(env: Bindings, s: State): string {
             <legend class="lbl">tools</legend>
             ${offered
               .map(
-                (t) => /* html */ `<label class="tool">
+                (t) => /* html */ `<label class="offer">
               <input type="checkbox" name="tool" value="${esc(t.name)}"${asked && t.read_only ? " checked" : ""} />
               <span><code>${esc(t.name)}</code>
                 <em class="${t.read_only ? "reads" : "changes"}">${t.read_only ? "reads" : "may change things"}</em>
@@ -175,14 +175,17 @@ const STYLE = /* html */ `<style>
   .masked { -webkit-text-security: disc; }
   .form.tools { max-width: 560px; }
   fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-  fieldset .lbl, .tools legend { font: 500 11px/1 var(--mono); color: var(--ink-soft); padding: 0; margin-bottom: 8px; }
-  .tool { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--rule); cursor: pointer; }
-  .tool input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; accent-color: var(--red); }
-  .tool span { min-width: 0; overflow-wrap: anywhere; }
-  .tool code { font: 500 14px/1.4 var(--mono); color: var(--ink); }
-  .tool em { font: 500 11px/1 var(--mono); font-style: normal; margin-left: 8px; color: var(--ink-soft); white-space: nowrap; }
-  .tool em.changes { color: var(--red); }
-  .tool small { display: block; font-size: 14px; line-height: 1.5; color: var(--ink-soft); margin-top: 4px; }
+  fieldset .lbl {
+    font: 500 11px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--ink-soft); padding: 0; margin-bottom: 8px;
+  }
+  .offer { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--rule); cursor: pointer; }
+  .offer input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; accent-color: var(--red); }
+  .offer span { min-width: 0; overflow-wrap: anywhere; }
+  .offer code { font: 500 14px/1.4 var(--mono); color: var(--ink); }
+  .offer em { font: 500 11px/1 var(--mono); font-style: normal; margin-left: 8px; color: var(--ink-soft); white-space: nowrap; }
+  .offer em.changes { color: var(--red); }
+  .offer small { display: block; font-size: 14px; line-height: 1.5; color: var(--ink-soft); margin-top: 4px; }
   .actions { display: flex; flex-wrap: wrap; gap: 12px; }
   button.decline {
     background: none; color: var(--ink); border: 1px solid var(--rule); border-radius: var(--r-sm);
