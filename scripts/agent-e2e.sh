@@ -204,6 +204,22 @@ grep -q "^## Quality floor" "$TMP/skill.md" \
 grep -q "^## Make it feel like" "$TMP/skill.md" \
   && ok "SKILL.md documents brand sensing" \
   || fail "skill brand sensing" "missing"
+grep -q -- '--rawfile html page.html' "$TMP/skill.md" && ! grep -q '"html": "<!doctype' "$TMP/skill.md" \
+  && ok "SKILL.md uploads HTML from a file, never inline" \
+  || fail "skill file recipe" "missing, or an inline HTML example is back"
+publish_sections() { sed -n '/^## Common operations/,/^### Update title/p' "$1"; }
+[ "$(publish_sections "$TMP/skill.md")" = "$(publish_sections "$(dirname "$0")/../skills/htmlbin/SKILL.md")" ] \
+  && ok "served publish recipes match skills/htmlbin/SKILL.md" \
+  || fail "skill mirror" "src/skill.ts and skills/htmlbin/SKILL.md recipes differ"
+
+# Edge cache policy: opt-in only, and negotiated URLs must vary.
+header() { curl -sI "$BASE$1" | tr -d '\r' | grep -i "^$2:" | head -1; }
+assert_contains "$(header / cache-control)" "s-maxage" "GET / is edge-cacheable"
+assert_contains "$(header / vary)" "Accept" "GET / varies on Accept"
+assert_contains "$(header /verify cache-control)" "no-store" "/verify is never cached"
+assert_contains "$(header '/api/auth/poll?token=x' cache-control)" "no-store" "/api/auth/poll is never cached"
+assert_contains "$(header /api/me cache-control)" "no-store" "/api/me is never cached"
+assert_contains "$(header /p/nothere1 cache-control)" "no-store" "404s are never cached"
 
 # ---------------------------------------------------------------------------
 section "2. agent onboarding"
@@ -304,6 +320,34 @@ assert_eq "$B401" "401" "bad token → 401"
 N401=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/drops")
 assert_eq "$N401" "401" "no auth → 401"
 
+# Every authed route, exact paths included, must reject a missing and a bad token.
+while read -r M P; do
+  ARGS=(-X "$M"); [ "$M" = HEAD ] && ARGS=(-I)
+  NOTOK=$(curl -s -o /dev/null -w "%{http_code}" "${ARGS[@]}" "$BASE$P")
+  BADTOK=$(curl -s -o /dev/null -w "%{http_code}" "${ARGS[@]}" "$BASE$P" -H "Authorization: Bearer hb_nope")
+  assert_eq "$NOTOK $BADTOK" "401 401" "$M $P without / with a bad token → 401"
+done <<'ROUTES'
+GET /api/me
+HEAD /api/me
+GET /api/tokens
+HEAD /api/tokens
+DELETE /api/tokens/0123456789ab
+GET /api/drops
+HEAD /api/drops
+POST /api/drops
+GET /api/drops/aB3xK7gPq
+HEAD /api/drops/aB3xK7gPq
+PUT /api/drops/aB3xK7gPq
+PATCH /api/drops/aB3xK7gPq
+DELETE /api/drops/aB3xK7gPq
+POST /api/drops/aB3xK7gPq/passcode
+GET /api/drops/aB3xK7gPq/versions
+HEAD /api/drops/aB3xK7gPq/versions
+GET /api/drops/aB3xK7gPq/v/1
+HEAD /api/drops/aB3xK7gPq/v/1
+DELETE /api/drops/aB3xK7gPq/v/1
+ROUTES
+
 ME=$(curl -s "$BASE/api/me" -H "Authorization: Bearer $TOKEN")
 assert_contains "$ME" '"user_id"' "/api/me returns user_id with valid token"
 
@@ -350,6 +394,10 @@ else
   ok "raw sandbox keeps pages off htmlbin's own origin"
 fi
 
+INLINE_CSS=$(curl -s "$BASE/verify" | tr '\n' ' ' | sed 's/.*<style> *@font-face/@font-face/; s/<\/style>.*//')
+assert_contains "$INLINE_CSS" 'content: "— "' "inlined CSS keeps strings as written"
+assert_eq "$(printf '%s' "$INLINE_CSS" | grep -c '/\*')" "0" "inlined CSS carries no comments"
+
 curl -s "$BASE/api/drops/$SLUG" -H "Authorization: Bearer $TOKEN" -o "$TMP/meta.json"
 assert_json "$TMP/meta.json" '.slug' "$SLUG" "GET /api/drops/:slug returns own metadata"
 assert_json "$TMP/meta.json" '.locked' 'false' "fresh drop is not locked"
@@ -359,13 +407,52 @@ assert_json "$TMP/list.json" "[.data[] | select(.slug==\"$SLUG\")] | length" '1'
 assert_json "$TMP/list.json" '.pagination.page' '1' "GET /api/drops returns pagination block"
 
 # Update
-jq -n '{html:"<h1>updated by agent</h1>"}' \
+jq -n '{html:"<h1>updated by agent</h1>",context:"e2e <context>"}' \
 | curl -s -X PUT "$BASE/api/drops/$SLUG" \
     -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
     -d @- -o "$TMP/updated.json"
 assert_json "$TMP/updated.json" '.slug' "$SLUG" "PUT /api/drops/:slug returns slug"
 RAW2=$(curl -s "$BASE/p/$SLUG/raw")
 assert_contains "$RAW2" "updated by agent" "raw HTML reflects update"
+ORDER=$(curl -s "$BASE/p/$SLUG" | grep -o '<iframe class="canvas"\|id="ctxPanel"\|e2e &lt;context&gt;' | tr '\n' ' ')
+assert_eq "$ORDER" '<iframe class="canvas" id="ctxPanel" e2e &lt;context&gt; ' "viewer sends the drop's iframe before the context text"
+
+# ---------------------------------------------------------------------------
+section "4a. from-file recipes — run exactly what the descriptor advertises"
+# ---------------------------------------------------------------------------
+mkdir -p "$TMP/agent/.htmlbin" && printf "%s" "$TOKEN" > "$TMP/agent/.htmlbin/token"
+printf '<!doctype html>\n<html><head><meta name="viewport" content="width=device-width"></head><body>\r\n<p title="q">it'"'"'s \\n $HOME `x` — 日本語 🎉</p>\n</body></html>\n' \
+  > "$TMP/agent/page.html"
+
+# $1 = command. Runs it in the agent's directory, against $BASE.
+run_recipe() {
+  local cmd="${1//$(jq -r .public_url < "$TMP/onboard.json")/$BASE}"
+  (cd "$TMP/agent" && bash -c "${cmd//<slug>/${SLUG_F:-}}")
+}
+# The served page minus the injected safety net must equal the local file.
+assert_page_matches() {
+  curl -s "$BASE/p/$SLUG_F/raw" -o "$TMP/f-raw.html"
+  python3 - "$TMP/f-raw.html" "$TMP/agent/page.html" <<'PY' && ok "$1" || fail "$1" "stored HTML differs from page.html"
+import re, sys
+raw, page = (open(p, "rb").read() for p in sys.argv[1:])
+sys.exit(re.sub(rb"<style data-htmlbin-safety>.*?</style>", b"", raw, flags=re.S) != page)
+PY
+}
+
+run_recipe "$(jq -r .publish.from_file.command < "$TMP/onboard.json")" > "$TMP/f-created.json"
+SLUG_F=$(jq -r .slug < "$TMP/f-created.json")
+assert_json "$TMP/f-created.json" '.latest_version' '1' "publish.from_file.command creates a drop"
+assert_page_matches "published page matches the file byte for byte"
+
+sed 's/it.s/it is/' "$TMP/agent/page.html" > "$TMP/f-edit" && mv "$TMP/f-edit" "$TMP/agent/page.html"
+run_recipe "$(jq -r .iterate.new_version.from_file.command < "$TMP/onboard.json")" > "$TMP/f-updated.json"
+assert_json "$TMP/f-updated.json" '.latest_version' '2' "iterate.new_version.from_file.command mints v2"
+assert_page_matches "edited page matches the file byte for byte"
+
+run_recipe "$(jq -r .publish.from_file.body_without_jq < "$TMP/onboard.json")" > "$TMP/f-body.json"
+jq -j .html < "$TMP/f-body.json" | cmp -s - "$TMP/agent/page.html" \
+  && ok "body_without_jq builds the same HTML" || fail "body_without_jq" "HTML differs"
+curl -s -o /dev/null -X DELETE "$BASE/api/drops/$SLUG_F" -H "Authorization: Bearer $TOKEN"
 
 # ---------------------------------------------------------------------------
 section "4b. metadata — owner-side tag bag + lookup-then-mutate"
@@ -471,6 +558,10 @@ assert_contains "$ERR_FILT" "invalid_arg" "bad filter key on GET → invalid_arg
 # Tidy up the metadata test drop so the account count stays clean
 curl -s -X DELETE "$BASE/api/drops/$SLUG_M" -H "Authorization: Bearer $TOKEN" > /dev/null
 
+# Public drops get a short, tagged edge TTL; locked ones are checked below.
+assert_contains "$(header "/p/$SLUG" cloudflare-cdn-cache-control)" "max-age=60" "public viewer has a 60s edge TTL"
+assert_contains "$(header "/p/$SLUG/raw" cache-tag)" "drop-$SLUG" "raw HTML carries the drop's cache tag"
+
 # ---------------------------------------------------------------------------
 section "5. passcode lifecycle"
 # ---------------------------------------------------------------------------
@@ -485,6 +576,9 @@ assert_eq "$LC" "302" "locked /raw returns 302"
 GATE=$(curl -s "$BASE/p/$SLUG")
 assert_contains "$GATE" "locked" "viewer shows passcode gate when locked"
 assert_contains "$GATE" "soft gate" "gate explains the lock"
+
+assert_contains "$(header "/p/$SLUG" cloudflare-cdn-cache-control)" "no-store" "locked gate is not edge-cached"
+assert_contains "$(header "/p/$SLUG/raw" cloudflare-cdn-cache-control)" "no-store" "locked raw redirect is not edge-cached"
 
 WRONG=$(curl -s -X POST "$BASE/p/$SLUG/unlock" \
   -H "Content-Type: application/x-www-form-urlencoded" --data-urlencode "passcode=nope")
@@ -513,6 +607,21 @@ SHORT=$(curl -s -X POST "$BASE/api/drops/$SLUG/passcode" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"passcode":"ab"}')
 assert_contains "$SHORT" "passcode_too_short" "passcode < 4 chars rejected"
+
+# Attempts are capped at 10/min per drop + IP. 22 tries exceed the cap even if
+# the loop straddles a minute boundary.
+curl -s -o /dev/null -X POST "$BASE/api/drops/$SLUG/passcode" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"passcode":"hunter2"}'
+LIMITED=""
+for _ in $(seq 1 22); do
+  LIMITED=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/p/$SLUG/unlock" -d "passcode=wrong")
+  [ "$LIMITED" = "429" ] && break
+done
+assert_eq "$LIMITED" "429" "repeated wrong passcodes → 429"
+curl -s -o /dev/null -X POST "$BASE/api/drops/$SLUG/passcode" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"passcode":""}'
 
 # ---------------------------------------------------------------------------
 section "6. ownership + validation (second user)"

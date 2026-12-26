@@ -11,6 +11,7 @@ import {
   rateLimit,
 } from "./db";
 import { apiError } from "./errors";
+import { purgeDrop } from "./edge-cache";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_TITLE = 200;
@@ -37,10 +38,10 @@ export const apiRoutes = new Hono<{
   Variables: Variables;
 }>();
 
-apiRoutes.use("/drops", authMiddleware);
+// In Hono "/drops/*" also matches "/drops" itself. Registering both runs the
+// auth lookup twice per request.
 apiRoutes.use("/drops/*", authMiddleware);
 apiRoutes.use("/me", authMiddleware);
-apiRoutes.use("/tokens", authMiddleware);
 apiRoutes.use("/tokens/*", authMiddleware);
 
 // ───────────────────────────────────────────────────────────────────────
@@ -438,6 +439,7 @@ apiRoutes.put("/drops/:slug", async (c) => {
     ),
   ]);
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });
@@ -525,6 +527,7 @@ apiRoutes.patch("/drops/:slug", async (c) => {
     )
     .run();
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });
@@ -564,7 +567,7 @@ apiRoutes.on(["GET", "HEAD"], "/drops/:slug/versions", async (c) => {
     versions.map((v) => ({
       version: v.version,
       size_bytes: v.size_bytes,
-      has_context: !!v.context,
+      has_context: v.has_context,
       created_at: v.created_at,
       is_latest: v.version === drop.latest_version,
     }))
@@ -643,6 +646,7 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
       .run();
   }
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });
@@ -671,6 +675,7 @@ apiRoutes.delete("/drops/:slug", async (c) => {
       user.id
     ),
   ]);
+  await purgeDrop(slug);
 
   return new Response(null, { status: 204 });
 });
@@ -720,6 +725,7 @@ apiRoutes.post("/drops/:slug/passcode", async (c) => {
       .run();
   }
 
+  await purgeDrop(slug);
   const updated = await getDrop(c.env.DB, slug);
   return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
 });

@@ -108,6 +108,10 @@ that fetch SKILL.md directly via the Agent Skills Discovery RFC.
 - ${publicUrl}/                              — landing (memo addressed to agents)
 - ${publicUrl}/index.md                      — landing rendered as markdown (also served when Accept: text/markdown)
 - ${publicUrl}/api/onboard                   — agent onboarding (markdown)
+- ${publicUrl}/host-html-free                — guide: host an HTML file online free
+- ${publicUrl}/share-html-file               — guide: share an HTML file as a link
+- ${publicUrl}/how-to-share-html              — guide: how to share an HTML file
+- ${publicUrl}/preview-html                   — tool: preview HTML online
 - ${publicUrl}/openapi.json                  — full OpenAPI 3.1 spec
 - ${publicUrl}/.well-known/agent-card.json   — compact capability descriptor
 - ${publicUrl}/.well-known/agent-skills/index.json  — Agent Skills Discovery (RFC v0.2.0) index
@@ -164,6 +168,10 @@ export function sitemapXml(publicUrl: string): string {
   const urls = [
     { loc: `${publicUrl}/`, priority: "1.0" },
     { loc: `${publicUrl}/api/onboard`, priority: "0.9" },
+    { loc: `${publicUrl}/host-html-free`, priority: "0.8" },
+    { loc: `${publicUrl}/share-html-file`, priority: "0.8" },
+    { loc: `${publicUrl}/how-to-share-html`, priority: "0.8" },
+    { loc: `${publicUrl}/preview-html`, priority: "0.8" },
     { loc: `${publicUrl}/llms.txt`, priority: "0.6" },
     { loc: `${publicUrl}/openapi.json`, priority: "0.6" },
   ];
