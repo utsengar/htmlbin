@@ -688,7 +688,7 @@ serve more static files), the steps:
 1. `mv assets/fonts public/fonts`
 2. Add `[assets] directory = "./public"` to `wrangler.toml`
 3. Delete `src/fonts.ts` and `src/fonts-data.ts`
-4. Remove the `/fonts/:name` route + `FONTS` import in `src/index.ts`
+4. Remove the `/fonts/:name` route + `getFont` import in `src/index.ts`
 5. Move `FONT_FACE_CSS` into `src/styles.ts` as an inline string
    (or keep it where it is in a renamed file)
 

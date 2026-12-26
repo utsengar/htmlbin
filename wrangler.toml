@@ -75,5 +75,5 @@ fallthrough = true
 # does not reliably honor [[rules]] type="Data" for imports outside src/.
 # Instead, the woff2 bytes are base64-inlined into src/fonts-data.ts by
 # scripts/build-fonts.mjs (regenerate after dropping new files into
-# assets/fonts/). src/fonts.ts decodes once at cold start.
+# assets/fonts/). src/fonts.ts decodes each font on first use.
 
