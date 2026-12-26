@@ -369,6 +369,14 @@ If you ever change the CSS in `safety-net.ts`, also update:
 The e2e test asserts both `data-htmlbin-safety` and the injected
 `name="viewport"` are present on `/p/:slug/raw`.
 
+## Published pages are sandboxed everywhere
+
+`src/sandbox.ts` holds one policy, used by the viewer's `<iframe sandbox>` and
+by the CSP `sandbox` directive on `/p/:slug/raw`. Published pages therefore
+always get an opaque origin, in the viewer, in the landing showcase, and when
+the raw URL is opened directly. **Never add `allow-same-origin`.** As a result
+`localStorage` and cookies don't work inside a drop on either route.
+
 ## Passcode (soft share gate)
 
 Drops can be gated by a **passcode** (renamed from "password" in May 2026 —
@@ -903,6 +911,9 @@ URLs work without any DSN.
   `Sentry.withSentry(...)` from `@sentry/cloudflare`. `tracesSampleRate:
   0.1` (10% performance traces). `sendDefaultPii: false`. DSN read from
   `env.SENTRY_DSN` at request time.
+  Options live in `src/monitoring.ts`, which keeps headers, bodies, query
+  strings and one-time codes out of every event. The SDK sends them by
+  default even with `sendDefaultPii: false`, so check again after upgrading it.
 - **Browser:** `/sentry.js` is a Worker-served loader. When DSN is set,
   it injects Sentry's CDN script (`js.sentry-cdn.com/<publicKey>.min.js`)
   and runs `Sentry.init`. When unset, returns a no-op comment so the
@@ -965,6 +976,8 @@ src/
   discoverability.ts─ robots.txt, llms.txt, sitemap, agent-card, openapi, api-catalog
   edge-cache.ts     ─ per-drop cache tag + purge
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
+  monitoring.ts     ─ what error monitoring may see
+  sandbox.ts        ─ sandbox policy for published pages (viewer iframe + raw CSP)
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)
   types.ts          ─ shared types
   views/

@@ -29,6 +29,8 @@ import {
 import { STYLES_CSS, STYLE_INLINE } from "./styles";
 import { getFont } from "./fonts";
 import { injectMobileSafetyNet } from "./safety-net";
+import { monitoringOptions } from "./monitoring";
+import { RAW_CSP } from "./sandbox";
 import {
   signUnlockToken,
   verifyPassword,
@@ -819,10 +821,7 @@ app.on(["GET", "HEAD"], "/p/:slug/raw", async (c) => {
       // Defense-in-depth for the served HTML:
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
-      // CSP: allow inline scripts/styles (drops are user-authored), but block
-      // top-level navigation hijacking and disallow being framed by other origins.
-      "Content-Security-Policy":
-        "frame-ancestors 'self'; base-uri 'none'; form-action 'self' https:",
+      "Content-Security-Policy": RAW_CSP,
     },
   });
 });
@@ -892,10 +891,6 @@ const handler: ExportedHandler<Bindings> = {
 };
 
 export default Sentry.withSentry(
-  (env: Bindings) => ({
-    dsn: env.SENTRY_DSN,
-    tracesSampleRate: 0.1,
-    sendDefaultPii: false,
-  }),
+  (env: Bindings) => monitoringOptions(env.SENTRY_DSN),
   handler,
 );

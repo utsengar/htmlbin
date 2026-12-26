@@ -1,6 +1,7 @@
 import type { Bindings, Drop, VersionSummary } from "../types";
 import { httpMemo, pageHead } from "./chrome";
 import { STYLE_INLINE } from "../styles";
+import { DROP_SANDBOX } from "../sandbox";
 
 export function viewerPage(
   env: Bindings,
@@ -234,7 +235,7 @@ ${STYLE_INLINE}
 <iframe class="canvas"
         src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
         title="${title}"
-        sandbox="allow-scripts allow-forms allow-modals allow-downloads"></iframe>
+        sandbox="${DROP_SANDBOX}"></iframe>
 ${
   contextText
     ? /* html */ `<div class="ctx-panel" id="ctxPanel">
