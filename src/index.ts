@@ -5,6 +5,7 @@ import { authRoutes } from "./auth";
 import { githubOAuthRoutes } from "./github-oauth";
 import { apiRoutes } from "./drops";
 import { buildOnboardJson, buildOnboardText } from "./onboard";
+import { pageHead } from "./views/chrome";
 import { landingPage } from "./views/landing";
 import { verifyPage } from "./views/verify";
 import { viewerPage, passcodeGatePage } from "./views/viewer";
@@ -786,21 +787,7 @@ function notFoundHtml(publicUrl: string): string {
 ${STYLE_INLINE}
 </head>
 <body>
-<header class="page-head">
-  <div class="row">
-    <div class="crumb">
-      <a href="/" class="wordmark">htmlbin</a>
-      <span class="slash">/</span>
-      <span class="verb">GET</span>
-      <span class="path">/p/&lt;unknown&gt;</span>
-      <span class="ver">v1</span>
-    </div>
-    <div class="head-meta">
-      <a href="/htmlbin">/htmlbin</a>
-      <a href="/api/onboard">/api/onboard</a>
-    </div>
-  </div>
-</header>
+${pageHead({ verb: "GET", path: "/p/<unknown>" })}
 <main>
   <details class="req" aria-label="memo">
     <summary class="reqline"><span class="verb">GET</span> <span class="path">/p/&lt;unknown&gt;</span> <span class="proto">HTTP/1.1</span></summary>

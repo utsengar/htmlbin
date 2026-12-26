@@ -138,7 +138,7 @@ Publish it to <span class="em">htmlbin.dev</span>. Start at <span class="em">htm
     </div>
 
     <button class="lcta js-copy" type="button">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square" aria-hidden="true"><rect x="8" y="8" width="11" height="11"/><path d="M5 14V5h9"/></svg>
+      <svg viewBox="3 3 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" aria-hidden="true"><rect x="8" y="8" width="11" height="11"/><path d="M5 14V5h9"/></svg>
       <span class="lbl">Copy the prompt</span>
     </button>
     <p class="lcta-fine">Free · no signup · one human click to start</p>
@@ -148,7 +148,7 @@ Publish it to <span class="em">htmlbin.dev</span>. Start at <span class="em">htm
       <div class="works-row">
         ${marks}
       </div>
-      <p class="works-fine">Also ${AGENTS_WITHOUT_MARKS.join(", ")}. Auto-detected — no flags to set.</p>
+      <p class="works-fine">Also ${AGENTS_WITHOUT_MARKS.join(", ")}. <span style="white-space:nowrap">Auto-detected</span> — no flags to set.</p>
     </div>
   </section>
 
@@ -164,7 +164,7 @@ Publish it to <span class="em">htmlbin.dev</span>. Start at <span class="em">htm
       <div class="bar">
         <span class="u">${HOST}/p/${SHOWCASE_SLUG}</span>
         <span class="ver">· v1</span>
-        <a class="go" href="/p/${SHOWCASE_SLUG}" target="_blank" rel="noopener noreferrer">open the live page ↗</a>
+        <a class="go" href="/p/${SHOWCASE_SLUG}" target="_blank" rel="noopener noreferrer">open <span class="wide">the live page </span>↗</a>
       </div>
       <div class="shot">
         <iframe src="/p/${SHOWCASE_SLUG}/raw" title="A real htmlbin drop, rendered live" loading="lazy"></iframe>
