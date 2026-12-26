@@ -29,6 +29,7 @@ import {
 import { STYLES_CSS, STYLE_INLINE } from "./styles";
 import { getFont } from "./fonts";
 import { injectMobileSafetyNet } from "./safety-net";
+import { monitoringOptions } from "./monitoring";
 import { RAW_CSP } from "./sandbox";
 import {
   signUnlockToken,
@@ -890,10 +891,6 @@ const handler: ExportedHandler<Bindings> = {
 };
 
 export default Sentry.withSentry(
-  (env: Bindings) => ({
-    dsn: env.SENTRY_DSN,
-    tracesSampleRate: 0.1,
-    sendDefaultPii: false,
-  }),
+  (env: Bindings) => monitoringOptions(env.SENTRY_DSN),
   handler,
 );
