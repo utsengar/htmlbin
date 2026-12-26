@@ -99,9 +99,10 @@ ${STYLE_INLINE}
   }
   .vchip:hover { border-color: var(--red); color: var(--red); }
   .vchip .of { color: var(--ink-softer); margin: 0 1px; }
-  .vchip:not(.latest)::after {
-    content: "⚠"; color: var(--red); margin-left: 2px;
-  }
+  /* An old version tints its own number, instead of a banner over the page. */
+  .vchip:not(.latest) { background: var(--old-bg); border-color: var(--old-rule); color: var(--old); }
+  .vchip:not(.latest) .of { color: inherit; }
+  .vchip:not(.latest)::after { content: "old"; }
   .ctx-toggle {
     background: transparent; border: 1px solid var(--rule);
     color: var(--ink-soft);
@@ -171,17 +172,6 @@ ${STYLE_INLINE}
     margin-bottom: 8px;
   }
 
-  .stale-banner {
-    background: #FEF7E5; border-bottom: 1px solid #F0DDA8;
-    color: #6B4F0A;
-    padding: 6px 18px;
-    font: 500 12px/1.4 var(--mono);
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 12px;
-  }
-  .stale-banner a { color: #6B4F0A; text-decoration: underline; white-space: nowrap; }
-  .stale-banner a:hover { color: var(--red); }
-
   /* UGC note — reinforces htmlbin is the host, not the author. Visible
      but quiet; sits between the viewer-bar and the iframe. */
   .ugc-note {
@@ -203,25 +193,18 @@ ${STYLE_INLINE}
   /* .viewer-bar drops to a 14px gutter here; everything stacked with it
      has to follow or the left edge steps in and out. */
   @media (max-width: 720px) {
-    .stale-banner, .ctx-panel { padding-left: 14px; padding-right: 14px; }
+    .ctx-panel { padding-left: 14px; padding-right: 14px; }
     .ugc-note { display: none; } /* repeated in the details panel */
   }
 </style>
 </head>
 <body>
-${
-  isLatest
-    ? ""
-    : /* html */ `<div class="stale-banner">
-    <span>Viewing v${current} · not the latest version (v${total})</span>
-    <a href="/p/${slug}">view latest →</a>
-  </div>`
-}
 <header class="viewer-bar">
   <a href="/" class="wordmark" title="htmlbin home">htmlbin</a>
   <span class="sep">/</span>
   <div class="title">${title}</div>
   ${description ? `<span class="sep desc-sep">·</span><div class="desc">${description}</div>` : ""}
+  ${isLatest ? "" : `<button class="old-tag" id="oldTag" type="button" aria-label="Version ${current} is an old version. Show details" aria-controls="details">v${current} old</button>`}
   <button class="more" id="more" type="button" aria-label="Page details" aria-expanded="false" aria-controls="details">
     <svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="16" cy="10" r="1.6"/></svg>
   </button>
@@ -238,6 +221,7 @@ ${
       <span class="k">Version</span>v${current}<span class="of">/</span>${total}
     </button>
     <div class="vmenu" id="vmenu" role="listbox"></div>
+    ${isLatest ? "" : `<a class="to-latest" href="/p/${slug}"><span class="k">Newer version available</span>view latest →</a>`}
     <button class="ctx-toggle" id="ctxToggle" ${
       contextText ? "" : "hidden"
     } title="Show the context this version was built with"><span class="k">Context</span><span class="ctx-word">context</span></button>
@@ -300,6 +284,8 @@ ${
     if (!open && menu) menu.classList.remove('open');
   };
   more.addEventListener('click', () => setDetails(!bar.classList.contains('open')));
+  const oldTag = document.getElementById('oldTag');
+  if (oldTag) oldTag.addEventListener('click', () => more.click());
   // Taps inside the drop never reach this document, so while the panel is
   // open the bar's ::after covers the page and those taps land on the bar.
   bar.addEventListener('click', (e) => { if (e.target === bar) setDetails(false); });
