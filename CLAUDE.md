@@ -621,6 +621,9 @@ WASM gotchas (don't relitigate):
 - Rendered PNGs are KV-cached per slug+version
   (`og-png:<slug>:v<n>:<rev>`) and per landing
   (`og-png:landing:v<rev>`). Bump the `:rev` suffix to invalidate.
+- Always render through `rasterize()`, which calls `free()` on the resvg
+  objects. WASM memory isn't garbage-collected here, so skipping it leaks
+  about 3 MB per render.
 - If satori or resvg fail at request time, the route redirects to the
   SVG variant so social cards never hard-fail. `?debug=1` on the route
   surfaces the underlying error.
