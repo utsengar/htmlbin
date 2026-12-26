@@ -33,7 +33,9 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # wrangler needs 22.19+. On an older Node the wrangler action installs
+          # a 2024 wrangler instead, which ignores [cache] and [[artifacts]].
+          node-version: "22"
           cache: "npm"
 
       - run: npm ci
