@@ -118,6 +118,40 @@ export async function verifyUnlockToken(
   return constantTimeEqual(mac!, expected);
 }
 
+// Signs the GitHub identity shown on the approve screen, so the form that
+// comes back can't be pointed at a different account or a different code.
+// The leading tag keeps these signatures distinct from unlock tokens.
+export type Approval = {
+  code: string;
+  githubUserId: number;
+  githubLogin: string;
+  githubEmail: string | null;
+  expiresAt: number;
+};
+
+export async function signApproval(a: Approval, pepper: string): Promise<string> {
+  return hmacHex(approvalMessage(a), pepper);
+}
+
+export async function verifyApproval(
+  a: Approval,
+  signature: string,
+  pepper: string
+): Promise<boolean> {
+  return constantTimeEqual(signature, await hmacHex(approvalMessage(a), pepper));
+}
+
+function approvalMessage(a: Approval): string {
+  return JSON.stringify([
+    "github-approval",
+    a.code,
+    a.githubUserId,
+    a.githubLogin,
+    a.githubEmail,
+    a.expiresAt,
+  ]);
+}
+
 async function hmacHex(message: string, secret: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",

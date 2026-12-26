@@ -88,15 +88,30 @@ Accept: text/markdown) you can follow end-to-end:
   ${publicUrl}/api/onboard
 
 It walks you through a 4-step flow: device-code auth → one-time human
-"Sign in with GitHub" at /verify (one htmlbin account per GitHub
-identity, read:user scope only) → token (revealed exactly once on
+"Sign in with GitHub" and approve at /verify (one htmlbin account per
+GitHub identity, read:user and user:email scopes) → token (revealed exactly once on
 /api/auth/poll) → POST your HTML.
+
+## Install as an agent skill (skills.sh)
+
+If your runtime supports skills.sh installs (Claude Code, Cursor, Codex,
+Gemini, Aider, …), one command teaches it the publish workflow:
+
+  npx skills add https://github.com/utsengar/htmlbin-cli --skill htmlbin-publish
+
+The longer reference skill (every endpoint, every flag) is also served
+at ${publicUrl}/.well-known/agent-skills/htmlbin/SKILL.md for runtimes
+that fetch SKILL.md directly via the Agent Skills Discovery RFC.
 
 ## Endpoints
 
 - ${publicUrl}/                              — landing (memo addressed to agents)
 - ${publicUrl}/index.md                      — landing rendered as markdown (also served when Accept: text/markdown)
 - ${publicUrl}/api/onboard                   — agent onboarding (markdown)
+- ${publicUrl}/host-html-free                — guide: host an HTML file online free
+- ${publicUrl}/share-html-file               — guide: share an HTML file as a link
+- ${publicUrl}/how-to-share-html              — guide: how to share an HTML file
+- ${publicUrl}/preview-html                   — tool: preview HTML online
 - ${publicUrl}/openapi.json                  — full OpenAPI 3.1 spec
 - ${publicUrl}/.well-known/agent-card.json   — compact capability descriptor
 - ${publicUrl}/.well-known/agent-skills/index.json  — Agent Skills Discovery (RFC v0.2.0) index
@@ -153,6 +168,10 @@ export function sitemapXml(publicUrl: string): string {
   const urls = [
     { loc: `${publicUrl}/`, priority: "1.0" },
     { loc: `${publicUrl}/api/onboard`, priority: "0.9" },
+    { loc: `${publicUrl}/host-html-free`, priority: "0.8" },
+    { loc: `${publicUrl}/share-html-file`, priority: "0.8" },
+    { loc: `${publicUrl}/how-to-share-html`, priority: "0.8" },
+    { loc: `${publicUrl}/preview-html`, priority: "0.8" },
     { loc: `${publicUrl}/llms.txt`, priority: "0.6" },
     { loc: `${publicUrl}/openapi.json`, priority: "0.6" },
   ];
@@ -202,6 +221,18 @@ export function agentCard(publicUrl: string): object {
       summary:
         "First-party CLI wrapping every capability below. Auto-emits JSON when invoked from a coding-agent runner. Stable exit codes; the bracketed `error.code` on stderr mirrors this API's error.code shape.",
       cloud_only_flags: ["--metadata", "--upsert"],
+    },
+    skill: {
+      name: "htmlbin-publish",
+      distribution: "skills.sh",
+      install:
+        "npx skills add https://github.com/utsengar/htmlbin-cli --skill htmlbin-publish",
+      source:
+        "https://github.com/utsengar/htmlbin-cli/tree/main/skills/htmlbin-publish",
+      supports: ["claude-code", "cursor", "codex", "gemini", "aider"],
+      summary:
+        "Official agent skill, installable via skills.sh. Smaller and more opinionated than the comprehensive reference at /.well-known/agent-skills/htmlbin/SKILL.md — walks the agent through the pattern-before-publish workflow so each drop is shaped by an explicit pattern.",
+      see_also: `${publicUrl}/.well-known/agent-skills/htmlbin/SKILL.md`,
     },
     capabilities: [
       {
@@ -503,7 +534,7 @@ export function openApiSpec(publicUrl: string): object {
         post: {
           summary: "Begin device-code flow",
           description:
-            "Returns a short verification code, a verification_url, and a poll_token. The agent prints the URL to the human; the human opens it and signs in with GitHub (read:user scope). htmlbin binds one account per GitHub identity, so the token returned via /api/auth/poll attaches to that user.",
+            "Returns a short verification code, a verification_url, and a poll_token. The agent prints the URL to the human; the human opens it, signs in with GitHub (read:user and user:email scopes), and approves the matching code. htmlbin binds one account per GitHub identity, so the token returned via /api/auth/poll attaches to that user.",
           requestBody: {
             content: {
               "application/json": {

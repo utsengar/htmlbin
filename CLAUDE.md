@@ -46,11 +46,12 @@ them ships something the user will reject:
 1. **Don't clone competitors.** The user pointed at getadb.com for "vibe";
    an early landing borrowed too literally. The user called it out as
    unethical. *Take sensibility, invent composition.* Same applies to
-   any future reference shared.
+   any future reference shared — including **traces.com**, which is the
+   closest thing to a direct competitor (session sharing for coding
+   agents), so its composition is especially off-limits.
 2. **Don't over-index on Cloudflare.** It's an implementation detail.
-   Status pill says `live · v1`. Footer says
-   `htmlbin v1 · open source · agent-friendly`. Internal code comments
-   can name Cloudflare; user-facing copy cannot.
+   Internal code comments can name Cloudflare; user-facing copy cannot.
+   No "powered by", no "edge:", no platform names in the UI.
 3. **No Webflow.** Off-limits in the public version.
 4. **Don't add signup/login/email/dashboard.** The device-code flow is
    the entire UX. Adding auth surfaces breaks the product thesis.
@@ -100,13 +101,26 @@ Token prefix is **`hb_`** (short for htmlbin).
 
 ## Design — one-liner
 
-White paper, Geist + Geist Mono, single red accent (`#D93025`, Gmail/Google red), HTTP-style
-memo at the top of every page, vim-modeline-style breadcrumb in the top
-bar, monochrome dark code blocks. **One** deliberate exception to "no
-fake mac chrome": the prompt block on `/` carries traffic-light dots and
-a static `claude` pill in the top-right — it's the primary CTA and earns
-the visual handle. Everywhere else stays flat. The HTTP-memo is a real
-`<details open>` so users can collapse it.
+Geist + Geist Mono, single red accent (`#D93025`, Gmail/Google red),
+monochrome dark code blocks. **Two surfaces, deliberately different —
+read [DESIGN.md](./DESIGN.md) §0 before touching either:**
+
+- **Landing (`/`)** — a real marketing page. Tinted `#F4F5F6` surface
+  with a dot texture, centred 1080px shell, product nav with one solid
+  button, all-black display headline (never an accent-coloured word), and
+  a real drop embedded in an iframe as evidence above the fold. Classes
+  are `.l*` or scoped to `body.landing`.
+- **App chrome (`/verify`, `/p/:slug`, gate, 404)** — a document. Pure
+  white, left-aligned 720px column, vim-modeline breadcrumb, and the
+  HTTP-style memo (a real `<details open>`) as the first thing on the
+  page. Unprefixed classes, so editing one reaches all of these.
+
+**No fake window chrome anywhere any more.** The traffic-light dots on
+the old prompt block were a sanctioned exception; that exception is
+withdrawn. Related and broader: no fake *output* of any kind — the
+landing shows a literal trimmed `GET /api/onboard` response rather than
+a stylised drawing of one, because the old memo rendered `to:`/`from:`/
+`re:` as HTTP headers when they are actually RFC 5322 email headers.
 
 **Single source of truth:** [`src/styles.ts`](./src/styles.ts) →
 served at `/style.css`. Every view imports `STYLE_HREF` (=
@@ -115,12 +129,28 @@ CSS edit, so the edge cache busts on deploy without a manual version
 change. Per-page overrides should stay tiny. Don't hard-code
 `/style.css` in new views; import the constant.
 
-**Landing examples + prompt copy.** The "what people are building"
-list on `/` is hand-curated — edit the `EXAMPLES` array at the top of
-[`src/views/landing.ts`](./src/views/landing.ts) and redeploy to
-rotate. The single prompt-block payload (`AGENT_PROMPT`) lives in the
-same file; we deliberately don't ship a tabbed alternative because we
-don't have a CLI and `curl` gets flagged as unsafe by careful agents.
+Pages inline the stylesheet through `STYLE_INLINE`, which strips comments
+and collapses whitespace (`compactCss()`), so comment freely in
+`styles.ts`. `/style.css` still serves the commented source.
+
+**Landing content lives in `src/views/landing.ts`:**
+
+- `EXAMPLES` — the hand-curated "a few pages people have published" list.
+- `AGENT_PROMPT` / `CLI_PROMPT` / `SKILL_PROMPT` — clipboard payloads for
+  the three tabs. **Keep each visible pane to the same number of rendered
+  lines**: the panes share one CSS grid cell so the slab can't jump on tab
+  change, which means it sizes to the tallest, and a shorter pane then
+  shows dead black space. This has regressed twice.
+- `SHOWCASE_SLUG` — the drop embedded as evidence. Uses `/p/<slug>/raw`,
+  which does **not** bump `view_count`, so homepage traffic doesn't
+  inflate that drop's counter. No fallback: delete the drop and the
+  frame goes blank.
+- `src/views/logos.ts` — inlined agent brand marks. Only ship a mark
+  whose identity you verified against the source asset; that file
+  documents which products are deliberately text-only and why.
+
+**Copy has a spec now** — see DESIGN.md §9 for voice and word budgets
+(headline 5–10 words, lede 12–15). Every CTA needs a verb.
 
 The full design doc with rationale, components, and don'ts is in
 [DESIGN.md](./DESIGN.md).
@@ -132,12 +162,12 @@ Modeled on OAuth device-code (think `gh auth login`):
 1. `POST /api/auth/start` → `{code, verification_url, poll_token}`
 2. Agent prints code + URL to human
 3. Human opens URL, signs in with **GitHub** — we ask for
-   `read:user user:email`. `read:user` gives public username + numeric
-   id; `user:email` lets us hit `/user/emails` for the primary+verified
-   address. The Worker upserts a user row by `github_user_id` (UNIQUE)
-   and mints a token in the same callback.
-4. `GET /api/auth/poll?token=…` → `{api_token}` revealed exactly once
-5. `Authorization: Bearer hb_…` thereafter
+   `read:user user:email`: public username, numeric id, and the primary
+   verified address from `/user/emails`.
+4. Human checks the code and clicks **Approve agent**. Only then does the
+   Worker upsert a user row by `github_user_id` (UNIQUE) and mint a token.
+5. `GET /api/auth/poll?token=…` → `{api_token}` revealed exactly once
+6. `Authorization: Bearer hb_…` thereafter
 
 **Why GitHub, not Turnstile:** Turnstile only proved a human was on the
 page. It did nothing about the same human re-running the flow forever
@@ -147,7 +177,7 @@ stick. Creating a second GitHub account has real friction (rate limits,
 email verification, account age) which is the point.
 
 **Cross-machine:** sign in with the same GitHub account on the new
-device. The callback finds the existing user by `github_user_id` and
+device. Approving finds the existing user by `github_user_id` and
 mints a new token attached to the same `user_id`. The old "paste an
 existing hb_… token" UX was deleted in the same change.
 
@@ -155,23 +185,38 @@ existing hb_… token" UX was deleted in the same change.
 from `/user/emails`. **Optional** — sign-in never blocks on it
 (scope denied / no verified email / lookup failed → NULL). **No
 UNIQUE constraint** (two distinct GitHub accounts can legitimately
-share a personal address). **Refreshed on every sign-in** via
+share a personal address). **Written only on approval**: the callback signs the
+address into the approve form with the rest of the identity, so declining
+stores nothing. **Refreshed on every approval** via
 `updateUserEmail()` so pre-`user:email` rows backfill the first time
 the user signs in again. **Backfill caveat:** users who never sign in
 again will keep `email IS NULL` forever — there is no scheduled
 backfill job and no human-facing "please update your email" prompt
 (would violate rule #4). Disclosure is the GitHub OAuth consent
-screen only. **No marketing list, no transactional product email,
-no unsubscribe surface** — current use is operator-to-user reach-out
+screen and the sentence above the sign-in button on `/verify`. **No
+marketing list, no transactional product email, no unsubscribe surface** — current use is operator-to-user reach-out
 only, surfaced as a `mailto:` link in `npm run dashboard`. If you
 ever add automated send, that's a real product change with a privacy
 notice + unsubscribe story — talk to the user first.
 
-**Routes:** `/auth/github/start` and `/auth/github/callback` live in
+**Routes:** `/auth/github/start`, `/auth/github/callback` and
+`/auth/github/approve` live in
 `src/github-oauth.ts`. State binding to the verification row uses the
 verify code as the OAuth `state` param — it's already a short-lived,
 single-use secret. The callback re-checks `verifications.status` after
 GitHub returns, in case the row expired during the round-trip.
+Both GitHub calls time out after 10 s each (headers and body) and show the
+"Couldn't reach GitHub" page. No token is minted and the request stays
+pending, so the same link works for another try until it expires. That try
+goes through GitHub again and gets a new OAuth code.
+
+**Never mint a token in the callback.** Signing in proves who the human
+is, not that they started this request, and GitHub usually skips its own
+consent screen for returning users. The callback only renders the approve
+screen. Its form carries the GitHub identity signed with `TOKEN_PEPPER`,
+and `approveVerification()` in `src/db.ts` mints and marks the row in one
+transaction. "Decline" sets the row to `expired`, a status agents already
+handle.
 
 **Bindings:** `GITHUB_CLIENT_ID` is a public `[vars]` entry in
 `wrangler.toml`. `GITHUB_CLIENT_SECRET` is a Worker secret
@@ -221,6 +266,12 @@ lists the three endpoints and the token path.
 
 `buildOnboardJson()` and `buildOnboardText()` both live in `onboard.ts`
 and must stay in sync when the protocol changes.
+
+**Every POST/PUT example that carries HTML uploads it from a file.** Never
+show the page inline in a `-d '{…}'` body: agents copy it and retype the
+whole page for each edit. The recipes are in `publish.from_file` and
+`iterate.new_version.from_file`, the markdown variant, and both copies of the
+skill. The e2e script runs the descriptor's commands as served.
 
 ## API design conventions (locked pre-launch)
 
@@ -305,6 +356,13 @@ current head.
 `?v=N` query param on the viewer + raw routes pins to a specific
 version. Default = latest.
 
+**Deleting a drop: KV bodies first, D1 rows last.** The row is the only
+record that the bodies exist. If a body delete fails, the owner gets a 500
+and can send the same DELETE again. Deleting the rows first would answer
+faster, but a crash could then strand HTML that nobody can find or remove.
+Bodies go 6 at a time because that is the runtime's limit on open
+connections per request, and the KV binding has no bulk delete.
+
 ## Mobile safety net (injected into every served drop)
 
 The skill in `skills/htmlbin/SKILL.md` tells agents to author mobile-safe
@@ -367,6 +425,12 @@ agent's reasoning trace, prompt, or thinking that produced the version.
 The viewer exposes it under a discreet "context" disclosure when present.
 **Opt-in per request — agents must only include it when the human has
 agreed; it can be sensitive.**
+
+The panel is written *after* the iframe in the viewer's HTML: context can
+be 64 KB, and the browser can't request the drop until it reaches the
+iframe tag. The toggle moves the panel above the iframe on first open, so
+reading and tab order are unchanged. Never move the iframe itself — that
+reloads the drop.
 
 ## Drop metadata (owner-side tag bag)
 
@@ -474,6 +538,43 @@ them in the same change so they don't drift:
 `src/discoverability.ts` is the source of truth for everything except
 the skill (`src/skill.ts`) and the patterns catalog (`src/patterns.ts`).
 
+## Two skills, one contract
+
+There are **two** htmlbin agent skills in the wild — they must stay
+aligned but they don't share a file. Both point at the same API,
+the same CLI, and the same patterns; updating either should prompt a
+look at the other.
+
+1. **`htmlbin` (comprehensive reference)** — served here at
+   `/.well-known/agent-skills/htmlbin/SKILL.md`. Source lives in
+   `src/skill.ts` with `skills/htmlbin/SKILL.md` as the
+   human-browsable mirror. Every endpoint, every flag, every quality-
+   floor rule. This is what runtimes following the Agent Skills
+   Discovery RFC v0.2.0 fetch.
+2. **`htmlbin-publish` (focused, installable)** — lives in the
+   [`utsengar/htmlbin-cli`](https://github.com/utsengar/htmlbin-cli)
+   repo at `skills/htmlbin-publish/SKILL.md`. Distributed via
+   [skills.sh](https://skills.sh):
+   ```bash
+   npx skills add https://github.com/utsengar/htmlbin-cli --skill htmlbin-publish
+   ```
+   Smaller and opinionated: walks the pattern-before-publish workflow
+   only. Targets Claude Code / Cursor / Codex / Gemini / Aider via
+   skills.sh resolution.
+
+**Cross-references** (keep these mutually pointing):
+- `src/views/landing.ts` — third "skill" tab in the prompt block.
+- `src/onboard.ts` — `skill:` block in `buildOnboardJson()` and an
+  "Install as an agent skill" section in `buildOnboardText()`.
+- `src/skill.ts` + `skills/htmlbin/SKILL.md` — "Installable companion"
+  section right after `## Source of truth: /api/onboard`.
+- `src/discoverability.ts` — `skill:` field on `agentCard()` and an
+  install paragraph in `llmsTxt()`.
+- `README.md` — top-of-file "For agents — one-command install".
+
+When the skills.sh install command, repo, or skill name changes, sweep
+all of the above in one PR. They are not auto-generated.
+
 ## Patterns — pluggable, file-based
 
 Common drop kinds (PR explainers, summary roundups, plan/spec writeups,
@@ -502,6 +603,43 @@ mirror its content into `src/patterns.ts`'s `PATTERNS` array (with a
 `PatternMeta` entry: name, description, triggers), and ship via PR.
 No DB migration, no schema change, no new endpoint — the existing
 `/.well-known/patterns/:filename` route picks it up automatically.
+
+**Prescriptive patterns (structure fixed, not a menu).** Most patterns
+offer 3–5 layout directions and let the agent pick. `session-explainer`
+does not: it mandates one structure, because these pages are only worth
+comparing to each other if they share a shape. Two mechanics support that:
+
+- **A reference skeleton** at `patterns/<name>.template.html`, mirrored
+  into `src/patterns.ts` as a second string constant and referenced from
+  the pattern's front matter (`template: <name>.template.html`). Served
+  by the same route via `getPatternAsset()`, which returns body +
+  content-type so `.md` goes out as `text/markdown` and `.template.html`
+  as `text/html`. `buildPatternIndex()` adds `template_url` for any
+  pattern that declares one, so agents discover it from the index.
+  The template's CSS is split by a marked comment: a **BRAND TOKENS**
+  block the agent adapts, and a **STRUCTURE** block it must not touch.
+- **`brand_scope: colors-only`** alongside `brand_sensing: true` — adapt
+  palette and type, leave the structure alone. A prescriptive pattern and
+  full brand sensing contradict each other; pick one per pattern.
+  **Why a second key rather than `brand_sensing: colors-only`:** the
+  CLI's validator (`src/patterns/schema.ts` in the CLI repo) requires
+  `brand_sensing` to be a boolean and throws otherwise. Since `init`
+  loops every pattern inside one `try`, a throw drops the whole run into
+  the offline fallback — an older CLI would silently install 3 patterns
+  and report `offline: true`. Unknown front-matter keys are ignored, so
+  `brand_scope` and `template` are forward-compatible with published
+  CLI versions. Keep new pattern metadata additive for that reason.
+
+Enforcement tops out there on purpose. The server does **not** validate
+published HTML (that would break "HTML uploads exactly as posted"), and
+`./.htmlbin/patterns/` still overrides the official catalog. The pattern
+carries a conformance checklist for the agent to self-check instead.
+
+The CLI's offline bundle globs `patterns/*.md` only, so templates are
+**not** vendored — an offline `patterns init` gets the pattern's prose
+fallback ("build the same structure from the requirements below"). If
+that becomes a real gap, teaching `scripts/build-bundled-patterns.mjs`
+and the CLI's install path about a second file per pattern is the fix.
 
 **The CLI's `patterns` subcommand**
 ([utsengar/htmlbin-cli](https://github.com/utsengar/htmlbin-cli))
@@ -533,10 +671,14 @@ WASM gotchas (don't relitigate):
 - Geist + Geist Mono are fetched once from jsDelivr `@fontsource/geist`,
   cached in module memory, then bundled into a single KV blob
   (`og-fonts:v1`) so cold starts only do the network fetch once per
-  edge node lifetime.
+  edge node lifetime. The fetch gives up after 5 s and the route falls
+  back to the SVG; failures are not cached.
 - Rendered PNGs are KV-cached per slug+version
   (`og-png:<slug>:v<n>:<rev>`) and per landing
   (`og-png:landing:v<rev>`). Bump the `:rev` suffix to invalidate.
+- Always render through `rasterize()`, which calls `free()` on the resvg
+  objects. WASM memory isn't garbage-collected here, so skipping it leaks
+  about 3 MB per render.
 - If satori or resvg fail at request time, the route redirects to the
   SVG variant so social cards never hard-fail. `?debug=1` on the route
   surfaces the underlying error.
@@ -601,7 +743,7 @@ serve more static files), the steps:
 1. `mv assets/fonts public/fonts`
 2. Add `[assets] directory = "./public"` to `wrangler.toml`
 3. Delete `src/fonts.ts` and `src/fonts-data.ts`
-4. Remove the `/fonts/:name` route + `FONTS` import in `src/index.ts`
+4. Remove the `/fonts/:name` route + `getFont` import in `src/index.ts`
 5. Move `FONT_FACE_CSS` into `src/styles.ts` as an inline string
    (or keep it where it is in a renamed file)
 
@@ -642,6 +784,10 @@ Mandatory loop for every change:
 5. Hand the preview URL to the user, wait for explicit approval.
 6. Merge the PR → production deploys automatically.
 
+Changes that touch only root `*.md`, `docs/`, `patterns/`, `skills/` or
+`scripts/` skip the workflow: none of those paths are in the Worker bundle,
+so there is no preview URL to wait for. Review the diff and merge.
+
 Concurrency cancels superseded PR runs but never cancels a mid-flight
 `main` deploy. The only secret in GitHub is `CLOUDFLARE_API_TOKEN`
 (template "Edit Cloudflare Workers"). Worker secrets (`TOKEN_PEPPER`,
@@ -680,7 +826,11 @@ yourself wanting that, stop and ask the user first.
   matches `/^[A-Za-z0-9]{6,12}$/`, window is a fixed enum) before SQL
   interpolation because `wrangler d1 execute --command` doesn't accept
   bind params.
-- 30s in-memory query cache so click-around doesn't re-hit remote D1.
+- One wrangler process per view: `runQueries([...])` sends every statement
+  in one `--command`. Each wrangler start costs ~0.6s of CPU and ~230 MB, so
+  don't go back to one call per query. `stats.mjs` works the same way.
+- 30s in-memory query cache so click-around doesn't re-hit remote D1. Time
+  cutoffs are rounded to 30s (`queryNow()`) because the SQL is the cache key.
 - **Wrangler invocation:** the server runs
   `node node_modules/wrangler/bin/wrangler.js` directly, *not* `npx
   wrangler`. The `.bin/wrangler` shim is installed as a regular file
@@ -738,6 +888,23 @@ yourself wanting that, stop and ask the user first.
   (we use `htmlbin-cli/<version>`). Local `wrangler dev` doesn't sit
   behind that ruleset so it only bites against `htmlbin.dev` itself.
 
+## Edge caching
+
+`[cache] enabled = true` in `wrangler.toml` puts Workers Cache in front of the
+Worker, so a cacheable GET/HEAD is answered without running any of our code.
+Rules, enforced by middleware in `src/index.ts`:
+
+- **Opt-in.** A response without `Cache-Control` gets `private, no-store`.
+  Cloudflare's own default would keep it for 2 hours.
+- **Public `/p/*` responses are stored for 60s** and tagged `drop-<slug>`.
+  Anything that changes a drop must call `purgeDrop()` (`src/edge-cache.ts`)
+  before responding. Purges can be rate-limited, so 60s is the worst case for
+  a stale copy, including right after a passcode is set. Don't raise the TTL
+  without revisiting that.
+- `view_count` is a lower bound: views served from cache aren't counted.
+- A URL that picks its body from a request header needs `Vary`.
+- Every deploy starts with an empty cache, so no purge is needed for copy edits.
+
 ## Observability (Sentry)
 
 Both Worker (server) and browser (chrome pages) are wired to Sentry.
@@ -765,6 +932,22 @@ URLs work without any DSN.
   Policy stays tight when Sentry is off. The middleware also unconditionally
   appends `https://static.cloudflareinsights.com` to `script-src` (see
   next bullet — Cloudflare Web Analytics).
+- **Cloudflare Web Analytics injects a beacon into every `text/html`
+  response at the edge — including user drops at `/p/:slug/raw`.** It's
+  automatic zone-level injection, not something the Worker does, and it's
+  only visible when the request sends `Accept: text/html` (a plain
+  `Accept: */*` fetch returns clean bytes, which is why it's easy to miss).
+  **This is accepted deliberately** — the user was asked and chose to keep
+  it. Don't "fix" it, and don't read the Sentry rule above ("we never
+  inject into user content") as covering it; that rule is about what the
+  Worker adds, not what the edge does.
+  **The one place it had to be stopped is the pattern skeleton.** Served
+  as `text/html`, the beacon lands in the template an agent then fills in
+  and *uploads*, so it becomes stored drop content carrying a pinned SRI
+  hash that breaks when the beacon rotates — and it contradicts the
+  pattern's own zero-`<script>` rule. `getPatternAsset()` therefore serves
+  templates as `text/plain`; non-HTML responses aren't rewritten. Keep it
+  that way. The e2e asserts the served bytes, not just the content type.
 - **Config:** `SENTRY_DSN` is a Worker secret. Because this Worker
   uses versioned deploys (CI runs `wrangler versions upload` on PRs),
   use `wrangler versions secret put SENTRY_DSN` — *not* the plain
@@ -783,7 +966,7 @@ URLs work without any DSN.
 src/
   index.ts          ─ Hono routes (/, /verify, /p/:slug, +discoverability)
   auth.ts           ─ device-code flow + Bearer middleware
-  github-oauth.ts   ─ /auth/github/start + /auth/github/callback
+  github-oauth.ts   ─ /auth/github/start, /callback, /approve
   drops.ts          ─ /api/drops CRUD with versioning + context
   onboard.ts        ─ /api/onboard JSON descriptor + markdown walkthrough
   skill.ts          ─ /.well-known/agent-skills/* (Agent Skills RFC v0.2.0)
@@ -792,6 +975,7 @@ src/
   slug.ts           ─ 9-char base62 id generator
   db.ts             ─ D1 helpers + rate limiter
   discoverability.ts─ robots.txt, llms.txt, sitemap, agent-card, openapi, api-catalog
+  edge-cache.ts     ─ per-drop cache tag + purge
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)
   types.ts          ─ shared types
@@ -801,7 +985,7 @@ src/
     og-image.ts     ─ inline SVG OG card (1200×630) — fallback / per-tab source
     og-png.ts       ─ satori + resvg-wasm PNG renderer (landing + per-drop)
     landing.ts      ─ /
-    verify.ts       ─ /verify — single "Sign in with GitHub" button
+    verify.ts       ─ /verify — GitHub sign-in, then approve or decline
     viewer.ts       ─ /p/:slug viewer + passcode gate (soft share gate, not encryption)
 
 skills/
@@ -811,6 +995,8 @@ patterns/           ─ human-browsable canonical pattern markdown — source of
   pr-explainer.md       ─ "explain this PR / summarize this diff"
   summary-roundup.md    ─ discussion summaries, weekly status, incident timelines
   plan-spec-explainer.md─ plan.md / spec.md publishing
+  session-explainer.md  ─ agent session writeups — problem, approach, dead ends
+  session-explainer.template.html ─ required skeleton for the above (prescriptive)
   # Mirrored byte-for-byte into src/patterns.ts (wrangler .md-import gotcha).
 
 .github/workflows/
@@ -852,6 +1038,7 @@ system works.
 - 64 KB / context per version
 - 200 versions / drop
 - 60 writes / minute / token
+- 10 passcode attempts / minute / drop / IP
 - 500 writes / day / token
 - 500 drops / account
 - 10-min TTL on verification codes

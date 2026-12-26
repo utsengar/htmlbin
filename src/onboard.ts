@@ -41,6 +41,23 @@ export function buildOnboardJson(publicUrl: string): object {
       cloud_only_flags:
         "--metadata and --upsert are cloud-only. The CLI returns invalid_arg if combined with --to gh-pages / --to cloudflare since those backends don't store metadata server-side.",
     },
+    skill: {
+      name: "htmlbin-publish",
+      install_command:
+        "npx skills add https://github.com/utsengar/htmlbin-cli --skill htmlbin-publish",
+      distribution: "skills.sh",
+      source: "https://github.com/utsengar/htmlbin-cli/tree/main/skills/htmlbin-publish",
+      supports: [
+        "claude-code",
+        "cursor",
+        "codex",
+        "gemini",
+        "aider",
+      ],
+      summary:
+        "Official agent skill, installable via skills.sh. Walks the agent through the pattern-before-publish workflow (`htmlbin patterns list` → match → read pattern → author HTML → `htmlbin publish`) so the artifact is shaped by a pattern instead of retrofitted after the fact. Complements (does not replace) the comprehensive reference skill served at /.well-known/agent-skills/htmlbin/SKILL.md.",
+      see_also: `${publicUrl}/.well-known/agent-skills/htmlbin/SKILL.md`,
+    },
     error_shape: {
       description:
         "Every 4xx/5xx response uses this canonical shape. Switch on `code`, not on `message`.",
@@ -80,9 +97,9 @@ export function buildOnboardJson(publicUrl: string): object {
         {
           step: 2,
           human_action:
-            "Open verification_url and sign in with GitHub.",
+            "Open verification_url, sign in with GitHub, check the code matches the one you printed, and approve.",
           note:
-            "Only human moment. We bind one htmlbin account per GitHub identity (read:user only — public username + id), so quotas and existing drops follow the human across machines. After this the agent is autonomous.",
+            "Only human moment. We bind one htmlbin account per GitHub identity (read:user and user:email — public username, id and primary email), so quotas and existing drops follow the human across machines. After this the agent is autonomous.",
         },
         {
           step: 3,
@@ -131,6 +148,12 @@ export function buildOnboardJson(publicUrl: string): object {
         context: "string (optional, ≤64 KB; reasoning trace — opt-in per the human)",
         metadata: "object (optional, ≤10 keys; flat string→string. Owner-side tag bag for lookup via GET /api/drops?metadata.k=v. Not exposed on /p/.)",
       },
+      from_file: {
+        description:
+          "Default way to send `html`: the page lives in a local file and the command names the file, so its text is never retyped. Other body fields go in the same jq object. `body_without_jq` stands in for the jq half where jq 1.6+ is missing.",
+        command: `jq -n --arg title "My page" --rawfile html page.html '{title: $title, html: $html}' | ${upload("POST", `${publicUrl}/api/drops`)}`,
+        body_without_jq: `python3 -c 'import json, sys; print(json.dumps({"title": sys.argv[1], "html": open(sys.argv[2], encoding="utf-8", newline="").read()}))' "My page" page.html`,
+      },
       returns: "Drop (see drop_shape)",
       status: 201,
       cli: {
@@ -157,6 +180,11 @@ export function buildOnboardJson(publicUrl: string): object {
           description: "string (optional, ≤500 chars)",
           context: "string (optional, ≤64 KB)",
           metadata: "object (optional; replaces whole metadata map — omit to leave untouched, {} to clear)",
+        },
+        from_file: {
+          description:
+            "Default way to revise a page: change only the affected lines in the local file, then upload the file.",
+          command: `jq -n --rawfile html page.html '{html: $html}' | ${upload("PUT", `${publicUrl}/api/drops/<slug>`)}`,
         },
         returns: "Drop (with bumped latest_version)",
         note:
@@ -366,6 +394,12 @@ export function buildOnboardJson(publicUrl: string): object {
   };
 }
 
+// The curl half of the from-file recipes. Reads the JSON body on stdin, so the
+// page is never a shell argument (those cap out around 128 KB on Linux).
+function upload(method: "POST" | "PUT", url: string): string {
+  return `curl -sS -X ${method} "${url}" -H "Authorization: Bearer $(cat .htmlbin/token)" -H "Content-Type: application/json" --data-binary @-`;
+}
+
 export function buildOnboardText(publicUrl: string): string {
   return `# htmlbin — Agent Protocol (markdown)
 
@@ -384,6 +418,27 @@ htmlbin is built for agents: the workflow below is the canonical, fastest path.
 4. POST /api/drops (Bearer api_token) → upload HTML, receive a public URL
 
 The api_token is shown exactly once. Store it for reuse on this machine.
+
+## Install as an agent skill (one command)
+
+If your agent runtime supports [skills.sh](https://skills.sh) — Claude
+Code, Cursor, Codex, Gemini, Aider, and others — install the official
+\`htmlbin-publish\` skill once and the workflow is ambient from then on:
+
+\`\`\`bash
+npx skills add https://github.com/utsengar/htmlbin-cli --skill htmlbin-publish
+\`\`\`
+
+The skill teaches the agent the pattern-before-publish workflow
+(\`htmlbin patterns list\` → match → read the pattern → author HTML →
+\`htmlbin publish\`) so each drop is shaped by an explicit pattern
+instead of retrofitted after the fact. After install, the agent
+responds to phrases like "publish a drop to htmlbin", "share this as a
+page", or "make a preview for this PR".
+
+The skill complements (does not replace) this onboarding descriptor.
+The descriptor is the protocol contract; the skill is the workflow
+opinion. Either is fine on its own.
 
 ## Using the CLI
 
@@ -463,9 +518,11 @@ chmod 600 ./.htmlbin/token
 \`\`\`
 
 The verification URL drops the human onto a "Sign in with GitHub" page. We
-ask for the \`read:user\` scope only (public username + id) and bind one
+ask for the \`read:user\` and \`user:email\` scopes (public username, id and
+primary email, which is optional) and bind one
 htmlbin account per GitHub identity, so quotas and existing drops stick
-across devices. That click is the only human step.
+across devices. They then check that the page shows the code you printed and
+click "Approve agent". That is the only human step.
 
 ## Step 2: Generate HTML
 
@@ -484,20 +541,30 @@ iframe, so it must look right standalone.
 
 ## Step 3: Upload (creates v1)
 
-\`\`\`bash
-cat > /tmp/htmlbin.html <<'HTMLEOF'
-<!doctype html>
-<html>...</html>
-HTMLEOF
+Write the page to a file, edit the file, upload the file. The HTML never
+goes in the command, so a one-line edit costs one line, not the whole page.
 
+Write the HTML to \`page.html\`, then:
+
+\`\`\`bash
 jq -n --arg title "My Prototype" \\
        --arg description "What this is showing" \\
-       --rawfile html /tmp/htmlbin.html \\
+       --rawfile html page.html \\
        '{title:$title, description:$description, html:$html}' \\
-| curl -s -X POST ${publicUrl}/api/drops \\
+| curl -sS -X POST ${publicUrl}/api/drops \\
     -H "Authorization: Bearer $HTMLBIN_TOKEN" \\
-    -H "Content-Type: application/json" \\
-    -d @-
+    -H "Content-Type: application/json" --data-binary @-
+\`\`\`
+
+No \`jq\` 1.6+? Swap the first command for Python and keep the \`curl\`:
+
+\`\`\`bash
+python3 -c 'import json, sys
+html = open(sys.argv[2], encoding="utf-8", newline="").read()
+print(json.dumps({"title": sys.argv[1], "html": html}))' "My Prototype" page.html \\
+| curl -sS -X POST ${publicUrl}/api/drops \\
+    -H "Authorization: Bearer $HTMLBIN_TOKEN" \\
+    -H "Content-Type: application/json" --data-binary @-
 \`\`\`
 
 Response (HTTP 201): the full \`Drop\` object:
@@ -520,16 +587,14 @@ Print the \`url\` to the user.
 
 ## Iterating: PUT for new versions, PATCH for metadata
 
-**\`PUT /api/drops/<slug>\`** mints a new version (html required):
+**\`PUT /api/drops/<slug>\`** mints a new version (html required).
+Change the lines you need in \`page.html\`, then upload it again:
 
 \`\`\`bash
-jq -n --rawfile html /tmp/htmlbin.html \\
-       --arg context "Tweaked colors after user feedback" \\
-       '{html:$html, context:$context}' \\
-| curl -s -X PUT ${publicUrl}/api/drops/<slug> \\
+jq -n --rawfile html page.html '{html:$html}' \\
+| curl -sS -X PUT "${publicUrl}/api/drops/<slug>" \\
     -H "Authorization: Bearer $HTMLBIN_TOKEN" \\
-    -H "Content-Type: application/json" \\
-    -d @-
+    -H "Content-Type: application/json" --data-binary @-
 \`\`\`
 
 **\`PATCH /api/drops/<slug>\`** updates title/description without minting a version:
@@ -549,7 +614,7 @@ The CLI collapses both into one subcommand — \`htmlbin update <slug>\`
 dispatches PUT when \`--file\` is present, PATCH otherwise:
 
 \`\`\`bash
-htmlbin update <slug> --file /tmp/htmlbin.html      # PUT — mints v(n+1)
+htmlbin update <slug> --file ./page.html            # PUT — mints v(n+1)
 htmlbin update <slug> --title "Better title"        # PATCH — metadata only
 htmlbin update <slug> --metadata status=merged      # PATCH — replace map
 htmlbin update <slug> --clear-metadata              # PATCH — metadata = {}

@@ -10,13 +10,30 @@ self-contained HTML to a public URL — no human after auth. Built for the
 HTML-as-output-format era. Hosted entirely on Cloudflare: Workers + D1
 + KV.
 
+## For agents — one-command install
+
+If your agent runtime resolves [skills.sh](https://skills.sh) installs
+(Claude Code, Cursor, Codex, Gemini, Aider, …):
+
+```bash
+npx skills add https://github.com/utsengar/htmlbin-cli --skill htmlbin-publish
+```
+
+That installs the official `htmlbin-publish` skill — pattern-before-
+publish workflow, uses the `@htmlbin/cli` under the hood. The skill
+lives in the [htmlbin-cli](https://github.com/utsengar/htmlbin-cli)
+repo. For runtimes that fetch SKILL.md directly, the comprehensive
+reference is served at
+[`/.well-known/agent-skills/htmlbin/SKILL.md`](https://htmlbin.dev/.well-known/agent-skills/htmlbin/SKILL.md).
+
 ```
 agent ─ POST /api/auth/start ──┐               sign in with GitHub
                                │                       │
                           (verification code)          │
                                │                       │
                           human ─ open /verify ───────┘
-                               │  (single human moment)
+                               │  (single human moment: sign in,
+                               │   check the code, approve)
                           ┌────┴────────────────────┐
                           │ upsert by github_user_id│  ◀── D1
                           │ mint token              │
@@ -200,6 +217,7 @@ works.
 - 64 KB / context per version
 - 200 versions / drop
 - 60 writes / minute / token
+- 10 passcode attempts / minute / drop / IP
 - 500 writes / day / token
 - 500 drops / account
 - 10-minute TTL on verification codes

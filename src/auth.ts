@@ -6,6 +6,9 @@ import { apiError } from "./errors";
 
 const VERIFY_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const POLL_MIN_INTERVAL_S = 2;
+// `last_used_at` is only accurate to this, so a busy agent doesn't cost a D1
+// write on every request.
+const TOKEN_TOUCH_INTERVAL_MS = 60_000;
 
 export const authRoutes = new Hono<{
   Bindings: Bindings;
@@ -149,6 +152,8 @@ export async function authMiddleware(c: any, next: any) {
 
   c.set("user", { id: user.id, tokenHash });
   // Fire-and-forget; not awaited to keep the hot path fast.
-  c.executionCtx.waitUntil(touchToken(c.env.DB, tokenHash));
+  if (Date.now() - (user.token_last_used_at ?? 0) >= TOKEN_TOUCH_INTERVAL_MS) {
+    c.executionCtx.waitUntil(touchToken(c.env.DB, tokenHash));
+  }
   await next();
 }

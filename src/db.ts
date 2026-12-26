@@ -1,19 +1,26 @@
-import type { Bindings, Drop, User, Version } from "./types";
+import type {
+  Bindings,
+  Drop,
+  User,
+  Version,
+  VersionSummary,
+} from "./types";
 
 export async function getUserByTokenHash(
   db: D1Database,
   tokenHash: string
-): Promise<User | null> {
+): Promise<(User & { token_last_used_at: number | null }) | null> {
   const row = await db
     .prepare(
       `SELECT u.id, u.display_name, u.created_at,
-              u.github_user_id, u.github_login, u.email
+              u.github_user_id, u.github_login, u.email,
+              t.last_used_at AS token_last_used_at
          FROM tokens t
          JOIN users u ON u.id = t.user_id
         WHERE t.token_hash = ? AND t.revoked_at IS NULL`
     )
     .bind(tokenHash)
-    .first<User>();
+    .first<User & { token_last_used_at: number | null }>();
   return row ?? null;
 }
 
@@ -77,18 +84,43 @@ export async function createUser(
     .run();
 }
 
-export async function insertToken(
+// Mint a token for a pending verification. Both statements run in one
+// transaction and share the same guard, so an expired, declined or
+// already-used code mints nothing. Returns false in that case.
+export async function approveVerification(
   db: D1Database,
-  tokenHash: string,
-  userId: string,
-  label: string | null
+  args: { code: string; userId: string; apiToken: string; tokenHash: string }
+): Promise<boolean> {
+  const now = Date.now();
+  const results = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO tokens (token_hash, user_id, label, created_at)
+         SELECT ?, ?, label, ? FROM verifications
+          WHERE code = ? AND status = 'pending' AND expires_at >= ?`
+      )
+      .bind(args.tokenHash, args.userId, now, args.code, now),
+    db
+      .prepare(
+        `UPDATE verifications SET status = 'verified', user_id = ?, api_token = ?
+          WHERE code = ? AND status = 'pending' AND expires_at >= ?`
+      )
+      .bind(args.userId, args.apiToken, args.code, now),
+  ]);
+  return results[1]?.meta.changes === 1;
+}
+
+// The human said no. Reuses 'expired' so agents already polling stop
+// without having to learn a new status.
+export async function declineVerification(
+  db: D1Database,
+  code: string
 ): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO tokens (token_hash, user_id, label, created_at)
-       VALUES (?, ?, ?, ?)`
+      `UPDATE verifications SET status = 'expired' WHERE code = ? AND status = 'pending'`
     )
-    .bind(tokenHash, userId, label, Date.now())
+    .bind(code)
     .run();
 }
 
@@ -189,18 +221,24 @@ export async function bumpViewCount(
     .run();
 }
 
+// Version list without the context bodies: contexts run up to 64 KB each and
+// a drop can have 200 versions, so selecting them all could pull ~12 MB.
+// Pass `contextFor` to also load the context of that one version.
 export async function listVersions(
   db: D1Database,
-  slug: string
-): Promise<Version[]> {
+  slug: string,
+  contextFor: number | null = null
+): Promise<VersionSummary[]> {
   const { results } = await db
     .prepare(
-      `SELECT slug, version, size_bytes, context, created_at
+      `SELECT version, size_bytes, created_at,
+              context IS NOT NULL AS has_context,
+              CASE WHEN version = ? THEN context END AS context
          FROM versions WHERE slug = ? ORDER BY version DESC`
     )
-    .bind(slug)
-    .all<Version>();
-  return results ?? [];
+    .bind(contextFor, slug)
+    .all<Omit<VersionSummary, "has_context"> & { has_context: number }>();
+  return (results ?? []).map((v) => ({ ...v, has_context: !!v.has_context }));
 }
 
 export async function getVersion(
@@ -220,6 +258,11 @@ export async function getVersion(
 
 // Best-effort, single-region rate limiter using D1.
 //
+// One atomic statement: start or bump the window, and return a row only if
+// the request is allowed. At the limit the WHERE clause turns the upsert into
+// a no-op, so nothing is written or returned. Being atomic also means
+// concurrent requests can't slip past the limit together.
+//
 // Returns `{ ok, retryAfter }`: `ok=true` means the request is allowed;
 // when `ok=false`, `retryAfter` is seconds until the next window opens
 // (suitable for the HTTP Retry-After header).
@@ -232,31 +275,24 @@ export async function rateLimit(
   const now = Date.now();
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const windowEnd = windowStart + windowMs;
-  const retryAfter = Math.max(1, Math.ceil((windowEnd - now) / 1000));
 
   const row = await db
-    .prepare(`SELECT count, window_start FROM rate_limits WHERE bucket = ?`)
-    .bind(bucketKey)
-    .first<{ count: number; window_start: number }>();
+    .prepare(
+      `INSERT INTO rate_limits (bucket, count, window_start) VALUES (?1, 1, ?2)
+       ON CONFLICT(bucket) DO UPDATE SET
+         count = CASE WHEN window_start = ?2 THEN count + 1 ELSE 1 END,
+         window_start = ?2
+       WHERE window_start <> ?2 OR count < ?3
+       RETURNING count`
+    )
+    .bind(bucketKey, windowStart, limit)
+    .first<{ count: number }>();
 
-  if (!row || row.window_start !== windowStart) {
-    await db
-      .prepare(
-        `INSERT INTO rate_limits (bucket, count, window_start) VALUES (?, 1, ?)
-         ON CONFLICT(bucket) DO UPDATE SET count = 1, window_start = excluded.window_start`
-      )
-      .bind(bucketKey, windowStart)
-      .run();
-    return { ok: true, retryAfter: 0 };
-  }
-
-  if (row.count >= limit) return { ok: false, retryAfter };
-
-  await db
-    .prepare(`UPDATE rate_limits SET count = count + 1 WHERE bucket = ?`)
-    .bind(bucketKey)
-    .run();
-  return { ok: true, retryAfter: 0 };
+  if (row) return { ok: true, retryAfter: 0 };
+  return {
+    ok: false,
+    retryAfter: Math.max(1, Math.ceil((windowEnd - now) / 1000)),
+  };
 }
 
 export type Env = Bindings;

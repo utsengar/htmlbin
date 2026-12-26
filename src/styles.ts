@@ -27,6 +27,21 @@ export const STYLES_CSS = /* css */ `${FONT_FACE_CSS}
   --code-em: #FF6470;
   --sans: "Geist", -apple-system, "Inter", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Radius scale. Three steps only — small (inline/controls), medium
+     (blocks), large (the prompt slab). Before this existed the sheet
+     carried nine ad-hoc radii, which reads as unconsidered. */
+  --r-sm: 4px;
+  --r-md: 8px;
+  --r-lg: 14px;
+
+  /* Terminal-syntax colors. Previously hardcoded at each use site, which
+     let a second accent (two different blues) leak into a palette
+     DESIGN.md describes as "black, white, gray, and one red". */
+  --ok: #1F8A3A;          /* success state on light */
+  --ok-on-dark: #34D058;  /* success state inside code surfaces */
+  --syn-key: #3B6EE8;     /* command keyword — light surfaces */
+  --syn-key-dark: #82B1FF;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -65,7 +80,9 @@ a:hover { color: var(--red); text-decoration-color: var(--red); }
 }
 .crumb {
   display: inline-flex; align-items: center; gap: 8px;
-  flex-wrap: wrap;
+  /* Never wrap the path under the wordmark on long-path pages; .path
+     ellipsizes instead. */
+  flex-wrap: nowrap;
   min-width: 0;
 }
 .crumb .wordmark {
@@ -98,7 +115,7 @@ a:hover { color: var(--red); text-decoration-color: var(--red); }
 .crumb .path {
   color: var(--ink); font-weight: 400;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  max-width: 26ch;
+  max-width: 26ch; min-width: 0;
 }
 .crumb .ver {
   color: var(--ink-softer);
@@ -116,7 +133,7 @@ a:hover { color: var(--red); text-decoration-color: var(--red); }
   background: var(--bg-2);
   border: 1px solid var(--rule);
   padding: 5px 10px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   font-family: var(--mono); font-size: 12px;
   color: var(--ink-soft);
   flex-shrink: 0;
@@ -126,37 +143,6 @@ a:hover { color: var(--red); text-decoration-color: var(--red); }
 .head-meta a:hover .pkg { color: var(--red); }
 .head-meta .sep { color: var(--ink-softer); }
 
-/* live · v1 status pill — the only continuous motion on the page.
-   Solid green dot sits inside .head-meta as a "service is running"
-   signal; an ::after layer expands and fades to ping. Slow cadence
-   (2.6s) so it reads as a heartbeat, not a strobe. Disabled under
-   prefers-reduced-motion below. */
-.live-pill {
-  display: inline-flex; align-items: center; gap: 7px;
-  font-family: var(--mono); font-size: 12px;
-  color: var(--ink-soft);
-  letter-spacing: 0.01em;
-  user-select: none;
-  flex-shrink: 0;
-}
-.live-dot {
-  position: relative;
-  width: 7px; height: 7px; border-radius: 50%;
-  background: var(--green-dot);
-  display: inline-block;
-  flex: 0 0 auto;
-}
-.live-dot::after {
-  content: ""; position: absolute; inset: 0;
-  border-radius: 50%;
-  background: var(--green-dot);
-  animation: live-pulse 2.6s cubic-bezier(0, 0, 0.2, 1) infinite;
-}
-@keyframes live-pulse {
-  0%   { transform: scale(1);   opacity: 0.55; }
-  70%  { transform: scale(2.6); opacity: 0; }
-  100% { transform: scale(2.6); opacity: 0; }
-}
 /* Desktop hides the mobile-only @htmlbin/cli link — the install pill
    carries the brand cue here. Mobile rule below flips this. */
 .head-meta .cli-link-mobile { display: none; }
@@ -199,9 +185,14 @@ a:hover { color: var(--red); text-decoration-color: var(--red); }
      useful target without overflowing the top bar. */
   .head-meta .cli-pill,
   .head-meta .sep,
-  .head-meta .live-pill,
   .head-meta > a[href="/api/onboard"] { display: none; }
   .head-meta .cli-link-mobile { display: inline; }
+}
+
+/* No room for the path on a phone, and the request line right below
+   prints it in full, so drop it here rather than clip it to "/veri…". */
+@media (max-width: 480px) {
+  .crumb .slash, .crumb .verb, .crumb .path { display: none; }
 }
 
 /* ---------- main column ----------
@@ -327,6 +318,7 @@ hr.rule { display: none; }
   font-size: 17px;
   line-height: 1.65;
   color: var(--ink-2);
+  text-wrap: pretty;
 }
 .body p strong { color: var(--ink); font-weight: 600; }
 .body p em { font-style: normal; color: var(--red); font-weight: 500; }
@@ -339,7 +331,7 @@ code, .mono {
   background: var(--bg-2);
   border: 1px solid var(--rule);
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   white-space: nowrap;
   font-weight: 500;
   color: var(--ink-2);
@@ -348,6 +340,99 @@ code, .mono {
 .lede {
   font-size: 19px; line-height: 1.5; color: var(--ink);
   margin-bottom: 24px; max-width: 56ch;
+}
+
+/* ---------- content pages (guides) ----------
+   Long-form documents in the app chrome. Same voice as the manifesto
+   pattern (h1.title / h2.section below) but element-scoped under .doc
+   so guide markup stays semantic — bare h1/h2/h3/pre/li have no global
+   styles in this sheet, by design. .body p and .lede above still apply.
+   Sectioning is whitespace + the mono section label, never rules (§6b). */
+.doc h1 {
+  font-family: var(--sans);
+  font-size: clamp(36px, 5vw, 52px);
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 0 0 16px;
+}
+.doc h2 {
+  font-family: var(--mono);
+  font-size: 12px; letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--red);
+  font-weight: 500;
+  margin: 48px 0 16px;
+}
+.doc h3 {
+  font-size: 17px; font-weight: 600; color: var(--ink);
+  margin: 32px 0 8px;
+}
+.doc ol, .doc ul {
+  margin: 0 0 24px; padding-left: 24px;
+  max-width: 64ch;
+}
+.doc li {
+  font-size: 17px; line-height: 1.65; color: var(--ink-2);
+  margin-bottom: 10px;
+}
+.doc li strong { color: var(--ink); font-weight: 600; }
+/* Code samples get the same dark slab as .prompt, minus the chrome bar:
+   a guide snippet is reference, not a copy target with tabs. Long lines
+   scroll inside the slab (§6c), never widen the document. */
+.doc pre {
+  background: var(--code-bg);
+  color: var(--code-fg);
+  border-radius: var(--r-lg);
+  box-shadow: 0 1px 0 rgba(0,0,0,0.05);
+  padding: 18px 22px;
+  margin: 0 0 24px;
+  overflow-x: auto;
+}
+.doc pre code {
+  font-family: var(--mono);
+  font-size: 13.5px; line-height: 1.7;
+  font-weight: 400; color: inherit;
+  background: none; border: none; padding: 0;
+  white-space: pre;
+}
+/* /preview-html tool surfaces: editor slab, render button, output frame. */
+.doc label.mono, .doc .preview-status {
+  display: block;
+  font-family: var(--mono); font-size: 12px;
+  color: var(--ink-soft); letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin: 0 0 10px;
+}
+.doc textarea.code-input {
+  display: block; width: 100%;
+  background: var(--code-bg); color: var(--code-fg);
+  border: none; border-radius: var(--r-lg);
+  box-shadow: 0 1px 0 rgba(0,0,0,0.05);
+  padding: 18px 22px;
+  font-family: var(--mono); font-size: 13.5px; line-height: 1.7;
+  resize: vertical;
+  margin: 0 0 16px;
+}
+.doc textarea.code-input:focus-visible {
+  outline: 1px dashed var(--red); outline-offset: 4px;
+}
+.doc button.btn {
+  background: var(--red); color: #fff;
+  border: none; border-radius: var(--r-sm);
+  padding: 11px 18px;
+  font: 600 13px/1 var(--mono);
+  letter-spacing: 0.04em; text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.doc button.btn:hover { background: var(--red-press); }
+.doc .preview-frame-wrap { margin: 8px 0 24px; }
+.doc iframe#preview-frame {
+  display: block; width: 100%; height: 420px;
+  border: 1px solid var(--rule); border-radius: var(--r-lg);
+  background: #fff;
 }
 
 /* Big typographic anchor on the landing — gives the page a single focal
@@ -406,9 +491,7 @@ code, .mono {
   to { opacity: 1; transform: none; filter: none; }
 }
 
-/* Honor system motion preference — kill the entrance animation and the
-   ping ring. The dot itself stays green (it's a status indicator, not
-   motion), but it stops pulsing. */
+/* Honor system motion preference — kill the entrance animation. */
 @media (prefers-reduced-motion: reduce) {
   .hero h1 .wf,
   .hero .hero-sub {
@@ -417,7 +500,6 @@ code, .mono {
     transform: none;
     filter: none;
   }
-  .live-dot::after { animation: none; display: none; }
 }
 
 /* ---------- prompt block ----------
@@ -434,13 +516,16 @@ code, .mono {
   margin: 28px 0 10px;
   letter-spacing: 0.01em;
 }
+/* Flat slab. The 28px-blur ambient shadow this used to carry is the
+   generic floating-card look, and DESIGN.md §3 caps shadows at 1px.
+   A near-black surface on white already separates itself. */
 .prompt {
   position: relative;
   background: var(--code-bg);
-  border-radius: 14px;
+  border-radius: var(--r-lg);
   margin: 0 0 18px;
   overflow: hidden;
-  box-shadow: 0 1px 0 rgba(0,0,0,0.04), 0 12px 28px -16px rgba(0,0,0,0.18);
+  box-shadow: 0 1px 0 rgba(0,0,0,0.05);
 }
 .prompt-chrome {
   display: flex;
@@ -463,7 +548,7 @@ code, .mono {
   font: 500 12px/1 var(--mono);
   letter-spacing: 0.02em;
   padding: 5px 10px 5px 8px;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   border: none;
   background: rgba(255,255,255,0.10);
   color: var(--code-fg);
@@ -487,7 +572,7 @@ code, .mono {
 .prompt-mark .prompt-mark-check { display: none; }
 .prompt-mark.ok {
   background: rgba(40, 200, 64, 0.18);
-  color: #34D058;
+  color: var(--ok-on-dark);
 }
 .prompt-mark.ok .prompt-mark-icon { display: none; }
 .prompt-mark.ok .prompt-mark-check { display: inline-block; }
@@ -496,17 +581,20 @@ code, .mono {
    the previous static "claude" pill — different active panels, same slab.
    Lives to the left of .prompt-mark inside .prompt-chrome-right. */
 .prompt-chrome-right { display: inline-flex; align-items: center; }
+/* No container fill or radius of its own. This used to be a rounded,
+   filled track holding two rounded, filled tabs, sitting inside the
+   rounded prompt card — three nested rounded surfaces, and a third
+   distinct chip cluster in a chrome bar that already carries the
+   traffic-light dots and the copy pill. The active tab's own fill is
+   enough to show which panel is selected. */
 .tabs {
-  display: inline-flex; align-items: center; gap: 4px;
-  padding: 3px;
-  background: rgba(255,255,255,0.06);
-  border-radius: 7px;
-  margin-right: 8px;
+  display: inline-flex; align-items: center; gap: 2px;
+  margin-right: 10px;
 }
 .tab {
   font: 500 11.5px/1 var(--mono);
   padding: 5px 11px;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   color: rgba(250,250,250,0.55);
   background: transparent; border: none;
   cursor: pointer;
@@ -555,15 +643,18 @@ code, .mono {
   font: 600 13px/1 var(--mono);
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   cursor: pointer;
   margin: 0 0 18px;
   transition: background 0.12s, transform 0.04s;
-  box-shadow: 0 1px 0 rgba(0,0,0,0.04), 0 6px 16px -10px rgba(225, 29, 44, 0.55);
 }
-.copy-cta:hover { background: #C8101F; }
+/* No colored drop-shadow. A red glow under a red button is the "glow"
+   tell, and DESIGN.md §3 rules it out explicitly. The solid red fill is
+   already the loudest thing on the page. Hover uses the existing
+   --red-press token instead of a one-off hex. */
+.copy-cta:hover { background: var(--red-press); }
 .copy-cta:active { transform: translateY(1px); }
-.copy-cta.ok { background: #1F8A3A; }
+.copy-cta.ok { background: var(--ok); }
 .copy-cta svg { width: 13px; height: 13px; }
 
 .prompt-aftermath {
@@ -597,23 +688,23 @@ code, .mono {
 .term-block {
   position: relative;
   background: var(--code-bg); color: var(--code-fg);
-  border-radius: 8px; padding: 20px 22px;
+  border-radius: var(--r-md); padding: 20px 22px;
   font-family: var(--mono); font-size: 13px; line-height: 1.85;
   margin: 0 0 32px;
-  box-shadow: 0 1px 0 rgba(0,0,0,0.04), 0 8px 20px -14px rgba(0,0,0,0.22);
+  box-shadow: 0 1px 0 rgba(0,0,0,0.05);
 }
 .term-block .ln { display: block; }
 .term-block .cmt { color: var(--code-dim); }
 .term-block .em  { color: var(--code-em); }
-.term-block .arr { color: #34D058; }
-.term-block .key { color: #82B1FF; }
+.term-block .arr { color: var(--ok-on-dark); }
+.term-block .key { color: var(--syn-key-dark); }
 .term-block .pkg { color: var(--code-em); }
 .term-copy {
   position: absolute; top: 14px; right: 14px;
   display: inline-flex; align-items: center; gap: 6px;
   font: 500 11px/1 var(--mono);
   padding: 5px 10px 5px 8px;
-  border-radius: 5px; border: none;
+  border-radius: var(--r-sm); border: none;
   background: rgba(255,255,255,0.08);
   color: rgba(250,250,250,0.7);
   cursor: pointer; letter-spacing: 0.02em;
@@ -623,7 +714,7 @@ code, .mono {
 .term-copy:hover { background: rgba(255,255,255,0.14); color: #fff; }
 .term-copy:focus-visible { outline: 1px solid var(--code-em); outline-offset: 2px; }
 .term-copy svg { width: 10px; height: 10px; }
-.term-copy.ok { background: rgba(40, 200, 64, 0.18); color: #34D058; }
+.term-copy.ok { background: rgba(40, 200, 64, 0.18); color: var(--ok-on-dark); }
 
 .caps-cue {
   font: 500 11px/1.2 var(--mono);
@@ -631,35 +722,31 @@ code, .mono {
   letter-spacing: 0.08em; text-transform: uppercase;
   margin: 48px 0 14px;
 }
+/* Four capabilities, laid out as a borderless two-column list.
+   Previously this was a 2×2 grid of fully-bordered cells with
+   grid-auto-rows:1fr forcing every tile to identical height, each
+   tile opening with an identical 5px red dot. That combination is three
+   named tells at once — everything-equal, ghost-cards, and (with the
+   bordered .mini inside a bordered cell) cards-in-cards. It also
+   contradicted DESIGN.md §6: "if you're tempted to add a border-bottom
+   to 'section' the document, don't. Use whitespace and type weight."
+   Whitespace does the work now. Rows still align to the tallest item in
+   their own row via the grid's default stretch, so the mini-code blocks
+   share a floor per row without every row being locked to one height. */
 .caps {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  grid-auto-rows: 1fr;
-  gap: 0;
-  border-top: 1px solid var(--rule);
-  border-left: 1px solid var(--rule);
-  margin: 0 0 28px;
+  gap: 38px 44px;
+  margin: 4px 0 32px;
 }
 .cap {
   display: flex; flex-direction: column;
-  padding: 24px 22px;
-  border-right: 1px solid var(--rule);
-  border-bottom: 1px solid var(--rule);
-  background: var(--bg);
-  transition: background 0.12s;
 }
-.cap:hover { background: var(--bg-2); }
 .cap .eb {
   font-family: var(--mono); font-size: 10.5px;
-  color: var(--ink-softer); letter-spacing: 0.1em;
-  text-transform: uppercase; font-weight: 400;
+  color: var(--ink-soft); letter-spacing: 0.1em;
+  text-transform: uppercase; font-weight: 500;
   margin: 0 0 10px;
-  display: inline-flex; align-items: center; gap: 6px;
-}
-.cap .eb::before {
-  content: ""; width: 5px; height: 5px;
-  background: var(--red); border-radius: 50%;
-  display: inline-block;
 }
 .cap h3 {
   font-family: var(--sans); font-size: 17px; font-weight: 600;
@@ -673,17 +760,18 @@ code, .mono {
 .cap p code {
   background: var(--bg-2);
   border: 1px solid var(--rule);
-  padding: 1px 5px; border-radius: 3px;
+  padding: 1px 5px; border-radius: var(--r-sm);
   font-size: 12px; color: var(--ink-2);
   font-family: var(--mono);
 }
+/* Fill, no stroke. A deeper fill reads as a distinct code surface
+   without adding another outlined box to the section. */
 .cap .mini {
   font-family: var(--mono); font-size: 12px; line-height: 1.7;
   color: var(--ink-2);
-  background: var(--bg-2);
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  padding: 8px 12px;
+  background: var(--bg-3);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
   margin: auto 0 0;
   white-space: pre;
   overflow-x: auto;
@@ -691,7 +779,7 @@ code, .mono {
 .cap .mini .em  { color: var(--red); }
 .cap .mini .cmt { color: var(--ink-softer); }
 .cap .mini .arr { color: var(--green-dot); }
-.cap .mini .key { color: #3B6EE8; }
+.cap .mini .key { color: var(--syn-key); }
 
 .term-foot {
   display: flex; gap: 18px; padding-top: 12px;
@@ -751,10 +839,10 @@ code, .mono {
 .examples a:hover .kind { color: var(--red); }
 @media (max-width: 600px) {
   .examples a {
-    /* min-content sizes the slug column to the widest slug in the list,
-       so a 9-char id (/p/XXXXXXXXX = 12ch) doesn't push the caption out
-       while shorter 7-char legacy slugs still get tight alignment. */
-    grid-template-columns: min-content 1fr;
+    /* Each row is its own grid, so the slug column has to be a fixed
+       width for the captions to share one left edge. 12ch fits the
+       longest id, /p/XXXXXXXXX. */
+    grid-template-columns: 12ch 1fr;
     gap: 12px;
     font-size: 12.5px;
   }
@@ -779,31 +867,36 @@ code, .mono {
   outline: none;
 }
 .field input:focus { border-color: var(--red); }
-button.primary {
+/* a.primary too: the GitHub sign-in is a link, and without this it
+   rendered as plain text. */
+button.primary, a.primary {
   align-self: flex-start;
   background: var(--ink); color: var(--bg);
   border: 1px solid var(--ink);
   font: 500 12px/1 var(--mono);
   letter-spacing: 0.04em; text-transform: uppercase;
-  padding: 12px 20px; border-radius: 5px;
+  padding: 12px 20px; border-radius: var(--r-sm);
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s;
 }
-button.primary:hover { background: var(--red); border-color: var(--red); }
-.fineprint {
+button.primary:hover, a.primary:hover { background: var(--red); border-color: var(--red); color: var(--bg); }
+/* Scoped to outrank ".body p", which otherwise sets the size and color. */
+.body .fineprint {
   font-family: var(--mono); font-size: 12px;
   color: var(--ink-soft); line-height: 1.7; margin: 0;
 }
 
+/* Tint + hairline carry the error state. The 3px red left-edge stripe
+   that used to sit on top of both was a third redundant emphasis
+   mechanism — the "side-tab border" tell. */
 .error {
   background: var(--red-bg);
   border: 1px solid var(--red-bg-stroke);
-  border-left: 3px solid var(--red);
-  color: #7F0E18;
+  color: var(--red-press);
   padding: 11px 14px;
   font-size: 14px; font-family: var(--mono);
   margin-bottom: 20px;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
 }
 
 /* ---------- signoff / footer ---------- */
@@ -884,19 +977,22 @@ h2.section {
   font-weight: 500;
   margin: 48px 0 12px;
 }
+/* Same treatment as .error — the red left-edge stripe is gone; the
+   tinted surface and hairline are enough. */
 .definition {
   background: var(--bg-2);
   border: 1px solid var(--rule);
-  border-left: 3px solid var(--red);
   padding: 20px 24px;
   margin-bottom: 26px;
   font-size: 16px;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
 }
 .definition p { margin: 0 0 12px; max-width: none; }
 .definition p:last-child { margin: 0; }
 .definition .word { font-weight: 600; color: var(--red); }
-.definition em { color: var(--ink-soft); font-style: italic; }
+/* Upright, not italic — DESIGN.md §7 forbids italic display type across
+   the product, and this was the sheet's only violation. */
+.definition em { color: var(--ink-soft); font-style: normal; }
 
 ol.principles, ol.principles li { list-style: none; padding: 0; }
 ol.principles { counter-reset: p; }
@@ -941,7 +1037,7 @@ pre.lifecycle {
   line-height: 1.8;
   background: var(--code-bg);
   color: var(--code-fg);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   padding: 22px 24px;
   overflow-x: auto;
   margin-bottom: 24px;
@@ -984,15 +1080,27 @@ pre.lifecycle {
   font-size: 13px;
   font-family: var(--sans);
 }
+/* Same mark as every other page (DESIGN.md §4). */
+.viewer-bar .wordmark {
+  font-family: var(--mono); font-weight: 500; font-size: 13px;
+  letter-spacing: -0.01em; text-decoration: none;
+}
+.viewer-bar .wordmark:hover { color: var(--ink); }
+.viewer-bar .wordmark::before { content: "<"; color: var(--red); }
+.viewer-bar .wordmark::after  { content: ">"; color: var(--red); }
 .viewer-bar .sep { color: var(--ink-softer); font-family: var(--mono); }
+/* Title and description take their natural width and only ellipsize once
+   the bar runs out of room, the description first. Neither grows: a
+   growing title pushed the separator and description into the middle of
+   the bar, away from the title they belong to. */
 .viewer-bar .title {
   font-weight: 600; font-size: 14px; color: var(--ink);
-  flex: 0 1 auto; min-width: 0; max-width: 28vw;
+  flex: 0 1 auto; min-width: 8ch;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .viewer-bar .desc {
   font-size: 13px; color: var(--ink-soft);
-  flex: 0 1 auto; min-width: 0; max-width: 24vw;
+  flex: 0 4 auto; min-width: 0;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .viewer-bar .right {
@@ -1022,7 +1130,7 @@ pre.lifecycle {
 .lock-form { display: inline-flex; margin: 0; padding: 0; }
 .lock-pill {
   background: var(--ink); color: var(--bg);
-  padding: 3px 9px; border-radius: 999px;
+  padding: 3px 9px; border-radius: var(--r-sm);
   font: 500 10.5px/1 var(--mono);
   letter-spacing: 0.04em; text-transform: uppercase;
   border: 0;
@@ -1054,6 +1162,7 @@ iframe.canvas { border: 0; width: 100%; background: #fff; flex: 1; }
   margin: 0;
   max-width: 100%;
   word-break: break-word;
+  text-wrap: balance;
 }
 .gate-sub {
   font: 500 11px/1 var(--mono);
@@ -1109,7 +1218,7 @@ iframe.canvas { border: 0; width: 100%; background: #fff; flex: 1; }
   border: 1px solid var(--ink);
   font: 500 12px/1 var(--mono);
   letter-spacing: 0.06em; text-transform: uppercase;
-  padding: 12px 32px; border-radius: 5px;
+  padding: 12px 32px; border-radius: var(--r-sm);
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s;
 }
@@ -1129,6 +1238,341 @@ iframe.canvas { border: 0; width: 100%; background: #fff; flex: 1; }
 @media (max-width: 480px) {
   .gate { margin-top: 36px; max-width: 100%; padding: 0 8px; }
   .gate-input { font-size: 18px; }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   LANDING REDESIGN
+
+   Everything here is scoped to body.landing (or to classes only the
+   landing emits) so /verify and /p/:slug keep the existing chrome
+   untouched. The old .page-head / details.req / .prompt / .hero rules
+   above are still live for those two pages.
+
+   Why this exists: the previous landing was a left-aligned document on
+   pure white with the HTTP memo as its hero. Against the pages that do
+   this well it read as unstyled rather than restrained. The moves that
+   changed that, roughly in order of effect:
+
+     1. A tinted page with a dot texture, so white surfaces have
+        something to sit on.
+     2. Centred composition and a real nav with one solid action.
+     3. Display type carrying the claim, all black - no accent-coloured
+        word, which is the most templated move in this category.
+     4. A short subhead that states the mechanic. Researched lengths:
+        Vercel 5-word headline, Linear 8 + 13, Resend 8 + 12.
+     5. Evidence above the fold - a real drop in an iframe, plus the
+        marks of the agents the CLI already detects.
+
+   This bends DESIGN.md §1, §3 (pure white, no gradients), §5.2 (memo
+   as hero), §6 (720px left-aligned single column) and §7 (no marketing
+   prose above the fold). DESIGN.md needs amending if this ships.
+   ══════════════════════════════════════════════════════════════════ */
+
+body.landing {
+  --page: #F4F5F6;
+  --card: #FFFFFF;
+  /* Two left edges, and only two: the shell (nav, frame, capabilities,
+     footer) and the column (everything you read or copy as code). */
+  --lshell: 1080px;
+  --lcol: 760px;
+  --lpad: 22px;           /* inset shared by every strip and body */
+  /* The global value is 4.3:1 on this grey; this is 4.8:1. */
+  --ink-soft: #6B6B6B;
+  background: var(--page);
+  /* Texture, not decoration: it renders as dots, not a colour wash.
+     The one gradient on the page. */
+  background-image: radial-gradient(circle, rgba(10,10,10,.055) 1px, transparent 1.1px);
+  background-size: 24px 24px;
+}
+/* the shared 880px <main> does not apply to this layout */
+body.landing main { max-width: none; margin: 0; padding: 0; }
+
+/* ---------- nav ---------- */
+.lnav {
+  position: sticky; top: 0; z-index: 20;
+  background: rgba(244,245,246,.92);
+  border-bottom: 1px solid var(--rule);
+}
+.lnav .in {
+  max-width: var(--lshell); margin: 0 auto;
+  padding: 14px 28px;
+  display: flex; align-items: center; gap: 22px;
+}
+.lnav .wm {
+  font-family: var(--mono); font-weight: 500; font-size: 14.5px;
+  letter-spacing: -0.01em; color: var(--ink); text-decoration: none;
+}
+.lnav .wm::before { content: "<"; color: var(--red); }
+.lnav .wm::after  { content: ">"; color: var(--red); }
+.lnav .links { display: flex; gap: 20px; margin-left: 14px; }
+.lnav .links a {
+  font-size: 14px; color: var(--ink-soft);
+  text-decoration: none; transition: color 0.12s;
+}
+.lnav .links a:hover { color: var(--ink); }
+.lnav .right { margin-left: auto; display: flex; align-items: center; gap: 16px; }
+.lnav .gh {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-family: var(--mono); font-size: 12.5px;
+  color: var(--ink-soft); text-decoration: none;
+}
+.lnav .gh:hover { color: var(--ink); }
+.lnav .gh svg { width: 15px; height: 15px; flex: 0 0 auto; }
+.lnav .btn {
+  background: var(--ink); color: #fff;
+  font-size: 13.5px; font-weight: 500;
+  padding: 9px 16px; border-radius: var(--r-md);
+  border: 1px solid var(--ink);
+  text-decoration: none; white-space: nowrap;
+  transition: background 0.12s;
+}
+.lnav .btn:hover { background: #262626; }
+
+/* ---------- hero ---------- */
+.lhero {
+  max-width: var(--lshell); margin: 0 auto;
+  padding: 96px 28px 0; text-align: center;
+}
+.lhero h1 {
+  font-size: clamp(38px, 5.6vw, 66px);
+  line-height: 1.03; letter-spacing: -0.035em;
+  font-weight: 700; max-width: 17ch;
+  text-wrap: balance;
+  margin: 0 auto 22px;
+}
+.lhero .lede {
+  font-size: 19.5px; line-height: 1.52;
+  color: var(--ink-soft);
+  max-width: 60ch; margin: 0 auto 34px;
+  text-wrap: balance;
+}
+
+/* ---------- the one action ---------- */
+/* No traffic lights. The reference set does not use fake window chrome
+   and it was the most toy-like thing on the old fold. */
+.lbox {
+  max-width: var(--lcol); margin: 0 auto;
+  background: var(--code-bg);
+  border-radius: var(--r-lg);
+  overflow: hidden; text-align: left;
+  box-shadow: 0 1px 2px rgba(10,10,10,.06), 0 8px 24px -18px rgba(10,10,10,.28);
+}
+.lbox .strip {
+  display: flex; align-items: center;
+  border-bottom: 1px solid rgba(255,255,255,.08);
+  /* less the tab's own 14px, so its label sits on the text's edge */
+  padding: 0 calc(var(--lpad) - 14px);
+}
+.lbox .strip .t {
+  background: none; border: 0; cursor: pointer;
+  font-family: var(--mono); font-size: 12.5px;
+  color: rgba(239,239,239,.5);
+  padding: 13px 14px;
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
+  transition: color 0.12s;
+}
+.lbox .strip .t:hover { color: rgba(239,239,239,.85); }
+.lbox .strip .t.on { color: #fff; border-bottom-color: var(--red); }
+.lbox .cp {
+  margin-left: auto;
+  background: rgba(255,255,255,.07); border: 0; cursor: pointer;
+  color: rgba(239,239,239,.72);
+  font-family: var(--mono); font-size: 11.5px;
+  padding: 6px 11px; border-radius: var(--r-sm);
+  transition: background 0.12s, color 0.12s;
+}
+.lbox .cp:hover { background: rgba(255,255,255,.13); color: #fff; }
+.lbox .cp.ok { background: rgba(40,190,70,.18); color: var(--ok-on-dark); }
+/* All panes share one grid cell so the slab never jumps between tabs.
+   That means it sizes to the tallest pane, so keep every payload to
+   the same number of lines or the shorter ones show dead black. */
+.lbox .body { padding: 20px var(--lpad) 22px; display: grid; }
+.lbox pre {
+  grid-area: 1 / 1;
+  font-family: var(--mono); font-size: 13.5px; line-height: 1.75;
+  color: var(--code-fg);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  visibility: hidden; pointer-events: none;
+}
+.lbox pre.on { visibility: visible; pointer-events: auto; }
+.lbox pre .em { color: var(--code-em); }
+.lbox pre .c, .lbox pre .d { color: var(--code-dim); }
+.lbox pre .a { color: var(--ok-on-dark); }
+
+/* ---------- the primary action ---------- */
+/* The page previously had no CTA verb at all: the only action was a
+   small copy pill inside the code box chrome. For a page whose whole
+   job is starting the device-code flow — and which sits at the top of a
+   funnel that loses ~41% at /verify — that was the weakest element on
+   it. Copying the prompt IS the conversion event, so it gets a real
+   button with a real verb, and the in-chrome pill is gone so there is
+   still only one copy affordance. */
+.lcta {
+  display: inline-flex; align-items: center; gap: 9px;
+  margin: 22px auto 0;
+  background: var(--red); color: #fff;
+  border: 1px solid var(--red);
+  font-family: inherit; font-size: 14.5px; font-weight: 500;
+  padding: 12px 22px; border-radius: var(--r-md);
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, transform 0.04s;
+}
+.lcta:hover { background: var(--red-press); border-color: var(--red-press); }
+.lcta:active { transform: translateY(1px); }
+.lcta.ok { background: var(--ok); border-color: var(--ok); }
+.lcta svg { width: 15px; height: 15px; flex: 0 0 auto; }
+.lcta-fine {
+  font-family: var(--mono); font-size: 11.5px;
+  color: var(--ink-soft); margin: 12px 0 0;
+}
+
+/* ---------- works-with ---------- */
+/* No box per item. Seven outlined pills read as a tag list, and an
+   empty mark slot inside each one read as an unchecked checkbox. */
+.works { max-width: 860px; margin: 38px auto 0; text-align: center; }
+.works-lab { font-size: 13.5px; color: var(--ink-soft); margin-bottom: 20px; }
+.works-row {
+  display: flex; flex-wrap: wrap; justify-content: center;
+  align-items: center; gap: 14px 30px;
+}
+.works-row .lg {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 14.5px; font-weight: 500;
+  color: var(--ink-soft); white-space: nowrap;
+  transition: color 0.14s;
+}
+.works-row .lg:hover { color: var(--ink); }
+.works-row .lg svg {
+  width: 17px; height: 17px; flex: 0 0 auto;
+  opacity: .62; transition: opacity 0.14s;
+}
+.works-row .lg:hover svg { opacity: 1; }
+.works-fine {
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.9;
+  color: var(--ink-soft); margin-top: 18px;
+  text-wrap: balance;
+}
+
+/* ---------- evidence ---------- */
+.lsec { max-width: var(--lshell); margin: 0 auto; padding: 92px 28px 0; }
+/* The evidence block reads as part of the fold rather than a new
+   section, and starting it higher shows more of the embedded page. */
+.lsec.lsec-tight { padding-top: 48px; }
+.lsec .eyebrow {
+  font-family: var(--mono); font-size: 11px;
+  letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--ink-soft); text-align: center; margin-bottom: 16px;
+}
+.frame {
+  background: var(--card); border: 1px solid var(--rule);
+  border-radius: var(--r-lg); overflow: hidden;
+  box-shadow: 0 1px 2px rgba(10,10,10,.05), 0 20px 44px -32px rgba(10,10,10,.3);
+}
+.frame .bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 11px var(--lpad); border-bottom: 1px solid var(--rule-soft);
+  white-space: nowrap;
+  font-family: var(--mono); font-size: 12.5px; color: var(--ink-soft);
+}
+.frame .bar .u { color: var(--ink); font-weight: 500; }
+.frame .bar .ver { color: var(--ink-soft); }
+/* Was 11.5px in the faintest ink on the page, floated hard right by
+   margin-left:auto — so it sat far from the version it acts on and read
+   as decoration rather than a control. Now it follows the version, wears
+   the accent, and carries an underline so it is legible as a link. */
+.frame .bar .go {
+  margin-left: 6px;
+  color: var(--red); text-decoration: none;
+  border-bottom: 1px solid var(--red-bg-stroke);
+  transition: border-color 0.12s;
+}
+.frame .bar .go:hover { border-bottom-color: var(--red); }
+.shot { position: relative; }
+/* The frame crops mid-sentence, which reads as broken rather than
+   truncated. The fade makes the cut deliberate. Functional, not
+   decorative — but it is a gradient, so DESIGN.md §3 needs the
+   carve-out if this ships. */
+.shot::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0;
+  height: 72px; pointer-events: none;
+  background: linear-gradient(to bottom, rgba(255,255,255,0), #fff 75%);
+}
+.frame iframe { display: block; width: 100%; height: 560px; border: 0; background: #fff; }
+.lnote { text-align: center; font-size: 14px; color: var(--ink-soft); margin: 16px auto 0; max-width: 58ch; }
+.lnote .inl { color: var(--red); text-decoration: none; border-bottom: 1px solid rgba(217,48,37,.3); }
+.lnote .inl:hover { border-bottom-color: var(--red); }
+
+/* ---------- the onboard response, shown not illustrated ---------- */
+.onb {
+  max-width: var(--lcol); margin: 0 auto;
+  background: var(--code-bg);
+  border-radius: var(--r-lg); overflow: hidden;
+  box-shadow: 0 1px 2px rgba(10,10,10,.06), 0 8px 24px -18px rgba(10,10,10,.28);
+}
+.onb .strip {
+  display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
+  padding: 12px var(--lpad); border-bottom: 1px solid rgba(255,255,255,.08);
+  font-family: var(--mono); font-size: 12.5px;
+  color: rgba(239,239,239,.9);
+}
+.onb .strip .m { color: var(--code-em); font-weight: 500; }
+.onb .strip .meta { margin-left: auto; color: rgba(239,239,239,.42); font-size: 11.5px; }
+.onb .body { padding: 16px var(--lpad) 20px; overflow-x: auto; }
+.onb pre {
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.75;
+  color: var(--code-fg); white-space: pre;
+}
+.onb .k { color: #9CDCFE; }
+.onb .s { color: #CE9178; }
+.onb .n { color: #B5CEA8; }
+.onb .p { color: rgba(239,239,239,.45); }
+.onb .c { color: var(--code-dim); font-style: normal; }
+
+/* ---------- capability list + examples, centred for this layout ---------- */
+body.landing .caps { margin: 0; gap: 36px 52px; }
+body.landing .cap p { max-width: 54ch; margin-bottom: 0; }
+body.landing .examples { max-width: var(--lcol); margin: 0 auto; }
+body.landing .examples a .kind { color: var(--ink-soft); }
+body.landing .examples a:hover .kind { color: var(--red); }
+body.landing .examples .cue { display: none; }
+/* Bottom spacing is padding, not margin, on purpose. As a margin it
+   collapsed through main (padding:0) and out of body, so it landed
+   outside the tinted background box and html's white showed through as
+   a strip under the footer. Padding cannot collapse. */
+body.landing .footer-merged {
+  /* Width carries the gutter, so the rule and both ends of the row stop
+     on the shell's edges instead of running off a narrow screen. */
+  width: calc(100% - 56px);
+  max-width: calc(var(--lshell) - 56px);
+  margin: 70px auto 0;
+  padding-bottom: 56px;
+}
+/* Belt and braces: if any future last-child margin escapes again, the
+   canvas is still the landing surface rather than white. */
+body.landing { min-height: 100vh; }
+
+@media (max-width: 820px) {
+  .lnav .links { display: none; }
+  .lhero { padding-top: 56px; }
+  body.landing .caps { grid-template-columns: 1fr; gap: 30px; }
+}
+@media (max-width: 600px) {
+  body.landing { --lpad: 18px; }
+  .lnav .in, .lhero, .lsec { padding-left: 20px; padding-right: 20px; }
+  body.landing .footer-merged { width: calc(100% - 40px); }
+  /* Two by two, so the marks share a column instead of wrapping 3 + 1. */
+  .works-row {
+    display: grid; grid-template-columns: max-content max-content;
+    gap: 14px 40px;
+  }
+  .frame .bar .go .wide { display: none; }
+  .onb .strip .meta { margin-left: 0; }
+  .lhero h1 { font-size: 34px; max-width: none; }
+  .lhero .lede { font-size: 17px; }
+  .lbox pre { font-size: 12px; }
+  /* Tall enough to finish the heading and the paragraph under it. */
+  .frame iframe { height: 440px; }
+  .shot::after { height: 56px; }
 }
 `;
 
@@ -1153,4 +1597,14 @@ export const STYLE_HREF = `/style.css?v=${STYLE_VER}`;
 //
 // The /style.css route stays mounted as a side door for external
 // consumers (and so the URL keeps resolving) — see src/index.ts.
-export const STYLE_INLINE = `<style>${STYLES_CSS}</style>`;
+//
+// The inline copy drops comments and collapses whitespace, which cuts a
+// page by a third or more compressed. Strings and url() values are kept
+// as written. /style.css still serves the commented source.
+function compactCss(css: string): string {
+  return css.replace(
+    /("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|url\([^)]*\))|\/\*[\s\S]*?\*\/|\s\s+|\n/g,
+    (match, literal) => literal ?? (match[0] === "/" ? "" : " ")
+  );
+}
+export const STYLE_INLINE = `<style>${compactCss(STYLES_CSS)}</style>`;

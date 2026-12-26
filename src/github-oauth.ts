@@ -15,10 +15,16 @@
 //   3. Worker redirects to github.com/login/oauth/authorize, state=<verify_code>
 //   4. GitHub bounces back to /auth/github/callback?code=<gh_code>&state=<verify_code>
 //   5. Worker exchanges gh_code for an access token, fetches /user
-//   6. Lookup user by github_user_id; create one if it's the first time
-//   7. Mark the verification row verified + attach api_token; render the
+//   6. Render the approve screen: which account, which agent, which code
+//   7. Human clicks "Approve" → POST /auth/github/approve
+//   8. Lookup user by github_user_id; create one if it's the first time
+//   9. Mark the verification row verified + attach api_token; render the
 //      shared success view. The agent's poll picks up the token (one-time
 //      read, same as before).
+//
+// Why the approve step: signing in only says who the human is. It doesn't
+// say they started this request, and GitHub usually skips its own consent
+// screen for returning users. No token is minted until they approve.
 //
 // Dev mock:
 //   When GITHUB_CLIENT_ID === "dev-mock", /auth/github/start skips the
@@ -33,17 +39,26 @@ import {
   hashToken,
   newApiToken,
   newUserId,
+  signApproval,
+  verifyApproval,
 } from "./crypto";
 import {
+  approveVerification,
   createUser,
+  declineVerification,
   getUserByGitHubId,
-  insertToken,
   rateLimit,
   updateUserEmail,
 } from "./db";
-import { verifyPage } from "./views/verify";
+import { approvePage, declinedPage, verifyPage } from "./views/verify";
 
 const DEV_MOCK = "dev-mock";
+
+// Workers' fetch has no default timeout, so a GitHub that accepts and never
+// answers would hang the sign-in page. Per call, covering headers and body.
+// GitHub documents ending REST API requests at 10 s; we allow the token
+// exchange the same.
+const GITHUB_TIMEOUT_MS = 10_000;
 
 export const githubOAuthRoutes = new Hono<{
   Bindings: Bindings;
@@ -120,8 +135,8 @@ githubOAuthRoutes.get("/auth/github/start", async (c) => {
   return c.redirect(authorize.toString(), 302);
 });
 
-// Callback: exchange the gh code, look up / create the user, mint the
-// api token, mark verification verified.
+// Callback: exchange the gh code and ask the human to approve. Nothing is
+// written here — the token is minted in /auth/github/approve.
 githubOAuthRoutes.get("/auth/github/callback", async (c) => {
   const state = (c.req.query("state") ?? "").trim().toUpperCase();
   const ghCode = c.req.query("code") ?? "";
@@ -249,52 +264,99 @@ githubOAuthRoutes.get("/auth/github/callback", async (c) => {
     );
   }
 
-  // Upsert by github_user_id.
-  let user = await getUserByGitHubId(c.env.DB, githubUserId);
-  let linked = false;
-  if (user) {
-    // Existing identity → fresh token, same user_id. This is the
-    // "same human on a new device" path that used to require pasting
-    // an existing token.
-    linked = true;
-    // Refresh contact email — user may have changed their primary on
-    // GitHub since last sign-in, and pre-user:email accounts get their
-    // first email backfilled on next sign-in.
-    if (githubEmail) {
-      await updateUserEmail(c.env.DB, user.id, githubEmail);
-    }
-  } else {
-    const newId = newUserId();
-    await createUser(c.env.DB, newId, githubLogin, {
+  const approval = {
+    code: state,
+    githubUserId,
+    githubLogin,
+    githubEmail,
+    expiresAt: verification.expires_at,
+  };
+  c.header("Cache-Control", "no-store");
+  return c.html(
+    approvePage(c.env, {
+      ...approval,
+      label: verification.label,
+      signature: await signApproval(approval, c.env.TOKEN_PEPPER),
+    })
+  );
+});
+
+// Approve or decline. The identity fields come back from the form, so the
+// signature is what makes them trustworthy. It also blocks cross-site
+// posts: another site can't read the signed page to forge one.
+githubOAuthRoutes.post("/auth/github/approve", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const form = await c.req.formData();
+  const field = (name: string) => String(form.get(name) ?? "");
+  const approval = {
+    code: field("code"),
+    githubUserId: Number(field("github_user_id")),
+    githubLogin: field("github_login"),
+    githubEmail: field("github_email") || null,
+    expiresAt: Number(field("expires_at")),
+  };
+
+  const valid = await verifyApproval(
+    approval,
+    field("signature"),
+    c.env.TOKEN_PEPPER
+  );
+  if (!valid) {
+    return c.html(
+      verifyPage(c.env, {
+        code: "",
+        error: "That approval wasn't valid. Open the link your agent printed.",
+      }),
+      400
+    );
+  }
+
+  const { code, githubUserId, githubLogin, githubEmail } = approval;
+
+  if (field("decision") !== "approve") {
+    await declineVerification(c.env.DB, code);
+    return c.html(declinedPage(c.env));
+  }
+
+  // Upsert by github_user_id. An existing identity keeps its user_id and
+  // gets a fresh token: the "same human on a new device" path.
+  const existing = await getUserByGitHubId(c.env.DB, githubUserId);
+  const userId = existing?.id ?? newUserId();
+  if (!existing) {
+    await createUser(c.env.DB, userId, githubLogin, {
       id: githubUserId,
       login: githubLogin,
       email: githubEmail,
     });
-    user = {
-      id: newId,
-      display_name: githubLogin,
-      created_at: Date.now(),
-      github_user_id: githubUserId,
-      github_login: githubLogin,
-      email: githubEmail,
-    };
+  } else if (githubEmail) {
+    // Their primary address may have changed, and accounts from before we
+    // asked for it have none yet.
+    await updateUserEmail(c.env.DB, userId, githubEmail);
   }
 
   const apiToken = newApiToken();
-  const tokenHash = await hashToken(apiToken, c.env.TOKEN_PEPPER);
-  await insertToken(c.env.DB, tokenHash, user.id, verification.label);
-
-  await c.env.DB.prepare(
-    `UPDATE verifications SET status = 'verified', user_id = ?, api_token = ? WHERE code = ?`
-  )
-    .bind(user.id, apiToken, state)
-    .run();
+  const approved = await approveVerification(c.env.DB, {
+    code,
+    userId,
+    apiToken,
+    tokenHash: await hashToken(apiToken, c.env.TOKEN_PEPPER),
+  });
+  if (!approved) {
+    return c.html(
+      verifyPage(c.env, {
+        code,
+        error:
+          "This code has expired or was already used. Ask your agent to start a new flow.",
+      }),
+      409
+    );
+  }
 
   return c.html(
     verifyPage(c.env, {
-      code: state,
+      code,
       success: true,
-      linked,
+      linked: !!existing,
       githubLogin,
     })
   );
@@ -320,6 +382,7 @@ async function exchangeCode(
       code,
       redirect_uri: redirectUri,
     }),
+    signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
   });
   const text = await res.text();
   let json: any;
@@ -346,6 +409,7 @@ async function fetchGitHubUser(
       Accept: "application/vnd.github+json",
       "User-Agent": "htmlbin-oauth",
     },
+    signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
   });
   if (!res.ok) {
     throw new Error(`github /user returned ${res.status}`);

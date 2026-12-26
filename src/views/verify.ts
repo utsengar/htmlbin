@@ -32,7 +32,7 @@ export function verifyPage(
       "verified · htmlbin",
       "verification complete",
       "POST",
-      "/auth/github/callback",
+      "/auth/github/approve",
       /* html */ `
       ${who}
       ${
@@ -80,7 +80,9 @@ export function verifyPage(
     <p class="lede">
       Your agent is asking us to mint a token. We need to know which
       human is here — sign in with GitHub, then your agent gets its
-      token. We only read your public username and id.
+      token. We only read your public username, id and primary email
+      address. The email is optional and only used to contact you about
+      your drops.
     </p>
 
     ${errorBlock}
@@ -127,6 +129,114 @@ export function verifyPage(
       }
       a.primary.gh-btn svg { flex: 0 0 auto; }
     </style>
+  `
+  );
+}
+
+// Shown after GitHub returns. The label comes from whoever started the
+// flow, so it's presented as a claim; the code is what the human checks.
+export function approvePage(
+  env: Bindings,
+  state: {
+    code: string;
+    githubUserId: number;
+    githubLogin: string;
+    githubEmail: string | null;
+    expiresAt: number;
+    label: string | null;
+    signature: string;
+  }
+): string {
+  const hidden = (name: string, value: string | number) =>
+    /* html */ `<input type="hidden" name="${name}" value="${escapeAttr(String(value))}" />`;
+
+  return wrapPage(
+    env,
+    "approve · htmlbin",
+    "approve this agent",
+    "GET",
+    "/auth/github/callback",
+    /* html */ `
+    <p class="lede">
+      An agent wants to publish as
+      <strong>@${escapeHtml(state.githubLogin)}</strong>. Approve it only if
+      you started this and your agent shows the same code.
+    </p>
+
+    <form class="form" method="post" action="/auth/github/approve">
+      <div class="field readonly">
+        <span class="lbl">verification code</span>
+        <code class="code">${escapeHtml(state.code)}</code>
+      </div>
+      ${
+        state.label
+          ? /* html */ `<div class="field readonly">
+        <span class="lbl">agent calls itself</span>
+        <code class="code label">${escapeHtml(state.label)}</code>
+      </div>`
+          : ""
+      }
+      ${hidden("code", state.code)}
+      ${hidden("github_user_id", state.githubUserId)}
+      ${hidden("github_login", state.githubLogin)}
+      ${hidden("github_email", state.githubEmail ?? "")}
+      ${hidden("expires_at", state.expiresAt)}
+      ${hidden("signature", state.signature)}
+      <div class="actions">
+        <button class="primary" name="decision" value="approve">Approve agent</button>
+        <button class="decline" name="decision" value="decline">Decline</button>
+      </div>
+      <p class="fineprint">
+        Did someone send you this link? Decline. Approving lets their agent
+        publish, change and delete drops on your account.
+      </p>
+    </form>
+
+    <style>
+      .field.readonly .code {
+        font: 500 14px/1.3 var(--mono);
+        color: var(--ink);
+        background: var(--bg-2);
+        border: 1px solid var(--rule);
+        padding: 8px 10px;
+        border-radius: 4px;
+        letter-spacing: 0.08em;
+        align-self: flex-start;
+      }
+      .field.readonly .code.label { letter-spacing: 0; overflow-wrap: anywhere; }
+      .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+      button.decline {
+        background: none;
+        color: var(--ink);
+        border: 1px solid var(--rule);
+        font: 500 12px/1 var(--mono);
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        padding: 12px 20px;
+        border-radius: var(--r-sm);
+        cursor: pointer;
+      }
+      button.decline:hover { border-color: var(--ink); }
+    </style>
+  `
+  );
+}
+
+export function declinedPage(env: Bindings): string {
+  return wrapPage(
+    env,
+    "declined · htmlbin",
+    "request declined",
+    "POST",
+    "/auth/github/approve",
+    /* html */ `
+    <p class="lede">
+      Declined. No token was created, and that code no longer works.
+    </p>
+    <div class="signoff">
+      <div class="sig">htmlbin</div>
+      <div><a href="/">← back to ${stripScheme(env.PUBLIC_URL)}</a></div>
+    </div>
   `
   );
 }

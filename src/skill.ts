@@ -54,6 +54,24 @@ Markdown variant via \`Accept: text/markdown\` or \`?format=md\`.
 descriptor is the contract; instructions in this skill may lag the API.
 When in doubt, prefer what \`/api/onboard\` says.
 
+## Installable companion: \`htmlbin-publish\` on skills.sh
+
+This document is the comprehensive reference — every endpoint, every
+flag. There is also a smaller, focused skill installable via
+[skills.sh](https://skills.sh) that just walks the publish workflow
+(\`htmlbin patterns list\` → match → read the pattern → author HTML →
+\`htmlbin publish\`):
+
+\`\`\`bash
+npx skills add https://github.com/utsengar/htmlbin-cli --skill htmlbin-publish
+\`\`\`
+
+Use whichever fits the runtime: \`htmlbin-publish\` if your agent runs
+on a platform that resolves skills.sh installs (Claude Code, Cursor,
+Codex, Gemini, Aider, …), or this longer document for environments
+that fetch \`/.well-known/agent-skills/htmlbin/SKILL.md\` directly.
+Either works; the two skills point at the same API and the same CLI.
+
 ## Conventions
 
 - **All field names are snake_case** — \`raw_url\`, \`latest_version\`, \`created_at\`, \`view_count\`, etc.
@@ -124,14 +142,14 @@ option, the CLI is usually fewer moving parts.
 ## Auth: device-code flow (one-time, human-in-the-loop)
 
 The human moment is a **Sign in with GitHub** click — htmlbin binds one
-account per GitHub identity (\`read:user\` scope only: public username +
-numeric id). Cycling tokens recycles the same account, so quotas and
+account per GitHub identity (\`read:user\` and \`user:email\` scopes: public
+username, numeric id and primary email). Cycling tokens recycles the same account, so quotas and
 existing drops follow the human across devices.
 
 \`\`\`
 POST /api/auth/start         → { code, verification_url, poll_token, expires_in, poll_interval }
-[print verification_url to human → they open it and sign in with GitHub]
-GET  /api/auth/poll?token=…  → { status, api_token? } once GitHub returns
+[print verification_url to human → they sign in with GitHub and approve the code]
+GET  /api/auth/poll?token=…  → { status, api_token? } once the human approves
 [save api_token to ./.htmlbin/token]
 \`\`\`
 
@@ -146,12 +164,12 @@ Walkthrough:
    Returns \`code\` (e.g. \`ABCD-EFGH\`), \`verification_url\`, \`poll_token\`,
    \`expires_in\` (seconds), and \`poll_interval\` (seconds).
 
-2. Print the verification URL (and the code, for confirmation) so the
-   human can open it in a browser. They'll see a single "Sign in with
-   GitHub" button — that's the only thing they have to click. Example:
+2. Print the verification URL **and the code**, so the human can open it
+   in a browser. They sign in with GitHub, check that the page shows the
+   same code you printed, and click "Approve agent". Example:
 
    \`\`\`
-   To authorize htmlbin, open this URL and sign in with GitHub:
+   To authorize htmlbin, open this URL, sign in with GitHub, and approve:
      https://htmlbin.dev/verify?code=ABCD-EFGH
 
    Code: ABCD-EFGH
@@ -182,17 +200,35 @@ same \`user_id\` automatically.
 
 All authenticated requests use \`Authorization: Bearer <token>\`.
 
+**Write the page to a file, edit the file, upload the file.** The HTML never
+goes in the command, so a one-line edit costs one line, not the whole page.
+Pasting HTML into \`-d '{…}'\` means typing the page again for every version,
+breaks on quotes, and hits the shell's argument limit at around 128 KB.
+
 ### Publish a new drop
 
+Write the HTML to \`page.html\`, then:
+
 \`\`\`bash
-curl -s -X POST https://htmlbin.dev/api/drops \\
-  -H "Authorization: Bearer $(cat .htmlbin/token)" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "title": "My page",
-    "description": "Optional subtitle",
-    "html": "<!doctype html><html>…</html>"
-  }'
+jq -n --arg title "My page" --rawfile html page.html \\
+  '{title: $title, html: $html, metadata: {kind: "spec"}}' \\
+| curl -sS -X POST https://htmlbin.dev/api/drops \\
+    -H "Authorization: Bearer $(cat .htmlbin/token)" \\
+    -H "Content-Type: application/json" --data-binary @-
+\`\`\`
+
+\`metadata\` is optional; \`description\`, \`passcode\`, and \`context\` go in the
+same object. Keep \`page.html\` — the next edit starts from it.
+
+No \`jq\` 1.6+? Swap the first command for Python and keep the \`curl\`:
+
+\`\`\`bash
+python3 -c 'import json, sys
+html = open(sys.argv[2], encoding="utf-8", newline="").read()
+print(json.dumps({"title": sys.argv[1], "html": html}))' "My page" page.html \\
+| curl -sS -X POST https://htmlbin.dev/api/drops \\
+    -H "Authorization: Bearer $(cat .htmlbin/token)" \\
+    -H "Content-Type: application/json" --data-binary @-
 \`\`\`
 
 Returns the full Drop (HTTP 201):
@@ -219,11 +255,13 @@ your drops to find them later" below).
 
 ### Update HTML — mint a new version (PUT)
 
+Change the lines you need in \`page.html\`, then upload it again:
+
 \`\`\`bash
-curl -s -X PUT "https://htmlbin.dev/api/drops/<slug>" \\
-  -H "Authorization: Bearer $(cat .htmlbin/token)" \\
-  -H "Content-Type: application/json" \\
-  -d '{ "html": "<!doctype html>…revised…" }'
+jq -n --rawfile html page.html '{html: $html}' \\
+| curl -sS -X PUT "https://htmlbin.dev/api/drops/<slug>" \\
+    -H "Authorization: Bearer $(cat .htmlbin/token)" \\
+    -H "Content-Type: application/json" --data-binary @-
 \`\`\`
 
 **PUT requires \`html\`.** The slug never changes; \`latest_version\`
@@ -506,7 +544,7 @@ Drops should look like they belong to the human publishing them, not like a gene
 
 ## Patterns — local first, official as fallback
 
-Common drop kinds (PR explainers, summary roundups, plan/spec writeups, …) ship as small markdown files anyone can author. Each pattern names triggers, a content checklist, layout directions, and a "don't" list. Read patterns to decide *structure*; use brand sensing (above) to decide *look*.
+Common drop kinds (PR explainers, summary roundups, plan/spec writeups, session explainers, …) ship as small markdown files anyone can author. Each pattern names triggers, a content checklist, layout directions, and a "don't" list. Read patterns to decide *structure*; use brand sensing (above) to decide *look*.
 
 **Where patterns live.** Resolve in this order — first match wins per pattern name:
 
@@ -514,6 +552,8 @@ Common drop kinds (PR explainers, summary roundups, plan/spec writeups, …) shi
 2. \`~/.config/htmlbin/patterns/*.md\` — machine-global (same dir as the token fallback).
 3. **Official catalog** — fetch from \`https://htmlbin.dev/.well-known/patterns/index.json\` for the list, or \`https://htmlbin.dev/.well-known/patterns/<name>.md\` for a specific one. Cache once per session.
 4. **No pattern at all** — freestyle within the quality floor. Always valid; patterns are starting floors, not requirements.
+
+**The official catalog today** — \`pr-explainer\` (a pull request, merge, or diff), \`summary-roundup\` (discussion threads, weekly status, incident timelines), \`plan-spec-explainer\` (a plan, spec, or design document), \`session-explainer\` (an agent session — the problem, the approach, the dead ends). Treat \`index.json\` as authoritative rather than this list: the catalog can grow between skill revisions.
 
 **Pattern file schema.** YAML front matter + markdown body. Authors write these in any text editor; no tooling required.
 
@@ -537,6 +577,8 @@ brand_sensing: true
 \`\`\`
 
 **Picking a pattern.** Match the human's request against each installed pattern's \`triggers\` (case-insensitive substring or near-paraphrase). On multiple matches: project-local beats machine-global beats official; more-specific trigger beats less-specific. On no match: freestyle.
+
+**Prescriptive patterns.** Most patterns offer layout choices. A few fix the structure instead, because comparability across drops matters more than variety — those carry \`template: <name>.template.html\` in their front matter, and the catalog index exposes a \`template_url\` beside the usual \`url\`. Fetch that skeleton and fill its \`SLOT_*\` placeholders rather than authoring a layout: it is the pattern's structure expressed as working HTML. Such a pattern may also narrow \`brand_sensing\` (e.g. \`brand_scope: colors-only\`), meaning adapt the palette and type but leave the structure alone. \`session-explainer\` is the current example.
 
 **Authoring your own.** Drop a markdown file in \`./.htmlbin/patterns/\` (project-local) or \`~/.config/htmlbin/patterns/\` (machine-global). Share by pushing to a gist or repo; another agent installs with \`curl <url> > .htmlbin/patterns/<name>.md\`.
 
