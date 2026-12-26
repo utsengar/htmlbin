@@ -47,6 +47,10 @@ export function viewerPage(
     }))
   );
 
+  const author = state.authorLogin
+    ? `<a href="https://github.com/${escapeHtml(state.authorLogin)}" target="_blank" rel="noopener noreferrer">@${escapeHtml(state.authorLogin)}</a>'s agent`
+    : `an agent`;
+
   // The version pill is intentionally subtle — small mono chip in the
   // viewer-bar. Click reveals the picker. Context disclosure sits beside it.
   return /* html */ `<!doctype html>
@@ -199,8 +203,8 @@ ${STYLE_INLINE}
   /* .viewer-bar drops to a 14px gutter here; everything stacked with it
      has to follow or the left edge steps in and out. */
   @media (max-width: 720px) {
-    .stale-banner, .ugc-note, .ctx-panel { padding-left: 14px; padding-right: 14px; }
-    .vmenu { right: 14px; }
+    .stale-banner, .ctx-panel { padding-left: 14px; padding-right: 14px; }
+    .ugc-note { display: none; } /* repeated in the details panel */
   }
 </style>
 </head>
@@ -218,25 +222,30 @@ ${
   <span class="sep">/</span>
   <div class="title">${title}</div>
   ${description ? `<span class="sep desc-sep">·</span><div class="desc">${description}</div>` : ""}
-  <div class="right">
-    ${state.locked ? `<form method="POST" action="/p/${slug}/lock" class="lock-form"><button type="submit" class="lock-pill" aria-label="re-lock this drop"><span class="lock-state">unlocked</span><span class="lock-action">lock</span></button></form>` : ""}
-    <span>${updated}</span>
+  <button class="more" id="more" type="button" aria-label="Page details" aria-expanded="false" aria-controls="details">
+    <svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="16" cy="10" r="1.6"/></svg>
+  </button>
+  <!-- Inline controls on desktop, the panel behind #more on phones. -->
+  <div class="right" id="details">
+    <div class="about">
+      <strong>${title}</strong>
+      ${description ? `<p>${description}</p>` : ""}
+      <p>Content by ${author}, hosted on <a href="/">htmlbin</a>.</p>
+    </div>
+    ${state.locked ? `<form method="POST" action="/p/${slug}/lock" class="lock-form"><button type="submit" class="lock-pill" aria-label="re-lock this drop"><span class="k">Passcode</span><span class="lock-state">unlocked</span><span class="lock-action">lock</span></button></form>` : ""}
+    <span class="updated"><span class="k">Updated</span>${updated}</span>
     <button class="vchip ${isLatest ? "latest" : ""}" id="vchip" aria-haspopup="true">
-      v${current}<span class="of">/</span>${total}
+      <span class="k">Version</span>v${current}<span class="of">/</span>${total}
     </button>
+    <div class="vmenu" id="vmenu" role="listbox"></div>
     <button class="ctx-toggle" id="ctxToggle" ${
       contextText ? "" : "hidden"
-    } title="Show the context this version was built with">context</button>
-    <a href="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}" target="_blank" rel="noreferrer">raw →</a>
+    } title="Show the context this version was built with"><span class="k">Context</span><span class="ctx-word">context</span></button>
+    <a href="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}" target="_blank" rel="noreferrer"><span class="k">Source</span>raw →</a>
   </div>
-  <div class="vmenu" id="vmenu" role="listbox"></div>
 </header>
 <div class="ugc-note" title="htmlbin hosts user-authored HTML. Content is authored by an agent, not by htmlbin.">
-  content authored by ${
-    state.authorLogin
-      ? `<a href="https://github.com/${escapeHtml(state.authorLogin)}" target="_blank" rel="noopener noreferrer">@${escapeHtml(state.authorLogin)}</a>'s agent`
-      : `an agent`
-  }, hosted on <a href="/">htmlbin</a>.
+  content authored by ${author}, hosted on <a href="/">htmlbin</a>.
 </div>
 <iframe class="canvas"
         src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
@@ -282,6 +291,24 @@ ${
     });
   }
 
+  // --- details panel (phones) ---
+  const bar = document.querySelector('.viewer-bar');
+  const more = document.getElementById('more');
+  const setDetails = (open) => {
+    bar.classList.toggle('open', open);
+    more.setAttribute('aria-expanded', String(open));
+    if (!open && menu) menu.classList.remove('open');
+  };
+  more.addEventListener('click', () => setDetails(!bar.classList.contains('open')));
+  // Taps inside the drop never reach this document, so while the panel is
+  // open the bar's ::after covers the page and those taps land on the bar.
+  bar.addEventListener('click', (e) => { if (e.target === bar) setDetails(false); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !bar.classList.contains('open')) return;
+    setDetails(false);
+    more.focus();
+  });
+
   // --- context disclosure ---
   const tog = document.getElementById('ctxToggle');
   const pan = document.getElementById('ctxPanel');
@@ -295,6 +322,7 @@ ${
     tog.addEventListener('click', () => {
       pan.classList.toggle('open');
       tog.classList.toggle('open');
+      setDetails(false);
     });
   }
 

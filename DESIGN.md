@@ -516,6 +516,13 @@ content and needs the demarcation.
 **Mobile:** 22px gutters, 16px base font, the right-side items in the
 breadcrumb collapse (the breadcrumb itself stays).
 
+**Viewer on mobile (≤720px):** one 45px row and nothing else: wordmark,
+title (ellipsized), and a `⋯` button. Date, version, context, raw, the
+re-lock control and the "content by" note all live in the panel that button
+opens, as labelled 44px rows. The reader came for the drop, so a new viewer
+control goes in the panel, not the bar. The old-version banner is the one
+exception, because it changes what the reader is looking at.
+
 **The unification rule:** if you are tempted to add an `<hr>` or a
 `border-bottom` to "section" these pages, *don't*. Use whitespace and
 type weight. `hr.rule` is intentionally `display: none` in the global

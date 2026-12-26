@@ -1109,23 +1109,73 @@ pre.lifecycle {
   display: flex; align-items: center; gap: 14px;
   font-family: var(--mono); font-size: 12px; color: var(--ink-soft);
 }
-.viewer-bar .right a { color: inherit; }
-.viewer-bar .right a:hover { color: var(--red); }
+.viewer-bar .right > a { color: inherit; }
+.viewer-bar .right > a:hover { color: var(--red); }
+/* Phone-only parts: the details button, the panel's intro, row labels. */
+.viewer-bar .more, .viewer-bar .about, .viewer-bar .k { display: none; }
 
-/* Mobile / narrow viewports: drop the description, let the title take
- * remaining width, and force the action group onto its own row so the
- * top row stays "wordmark / title". */
+/* Phones: one row (wordmark / title / details button), so the drop gets
+   the screen. .right becomes the panel that button opens, one labelled
+   row per control. */
 @media (max-width: 720px) {
-  .viewer-bar { gap: 8px 12px; padding: 10px 14px; }
+  .viewer-bar { flex-wrap: nowrap; gap: 10px; padding: 0 4px 0 14px; }
   .viewer-bar .desc, .viewer-bar .desc-sep { display: none; }
-  .viewer-bar .title {
-    max-width: none; flex: 1 1 0; min-width: 0; font-size: 13.5px;
+  .viewer-bar .wordmark { line-height: 44px; }
+  .viewer-bar .title { flex: 1 1 0; min-width: 0; }
+  .viewer-bar .more {
+    display: grid; place-items: center; flex: none;
+    width: 44px; height: 44px;
+    background: none; border: 0; border-radius: var(--r-sm);
+    color: var(--ink-soft); cursor: pointer;
   }
+  .viewer-bar .more:focus-visible { outline: 2px solid var(--ink); outline-offset: -4px; }
+  .viewer-bar.open .more { color: var(--ink); }
+  .viewer-bar.open::after { content: ""; position: fixed; inset: 0; z-index: -1; }
+
   .viewer-bar .right {
-    width: 100%; margin-left: 0;
-    gap: 12px; font-size: 11.5px;
-    flex-wrap: wrap;
+    display: none;
+    position: absolute; top: calc(100% + 6px); left: 8px; right: 8px;
+    max-height: 70vh; overflow: auto;
+    background: var(--bg);
+    border: 1px solid var(--rule); border-radius: var(--r-lg);
+    box-shadow: 0 12px 32px -8px #00000030;
+    font-size: 13px;
   }
+  .viewer-bar.open .right { display: block; }
+  .viewer-bar .about { display: block; padding: 14px 16px; font: 13px/1.5 var(--sans); }
+  .viewer-bar .about strong {
+    display: block; font-size: 15px; font-weight: 600; line-height: 1.35;
+    color: var(--ink); overflow-wrap: anywhere;
+  }
+  .viewer-bar .about p { margin-top: 4px; }
+
+  .viewer-bar .right .lock-form { display: block; }
+  .viewer-bar .right .updated,
+  .viewer-bar .right .vchip,
+  .viewer-bar .right .ctx-toggle:not([hidden]),
+  .viewer-bar .right .lock-pill,
+  .viewer-bar .right > a {
+    display: flex; align-items: center; gap: 6px;
+    width: 100%; min-height: 44px; padding: 0 16px;
+    background: none; border: 0; border-top: 1px solid var(--rule-soft); border-radius: 0;
+    font: 500 13px/1 var(--mono); letter-spacing: 0; text-transform: none;
+    text-decoration: none; color: var(--ink-soft);
+  }
+  .viewer-bar .right .k {
+    display: block; margin-right: auto;
+    font: 500 14px/1 var(--sans); color: var(--ink);
+  }
+  .viewer-bar .right .ctx-word { display: none; }
+  .viewer-bar .right .ctx-toggle::after { content: "show"; }
+  .viewer-bar .right .lock-state { display: none; }
+  .viewer-bar .right .lock-action { display: inline; }
+
+  /* The version list opens in place, under its own row. */
+  .viewer-bar .right .vmenu {
+    position: static; min-width: 0; max-width: none; max-height: none;
+    border: 0; border-radius: 0; box-shadow: none; padding: 0 6px 6px;
+  }
+  .viewer-bar .right .v-item { min-height: 44px; }
 }
 .lock-form { display: inline-flex; margin: 0; padding: 0; }
 .lock-pill {
