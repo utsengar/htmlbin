@@ -1,10 +1,20 @@
 name: Deploy
 
+# These paths never reach the Worker bundle (skills/ and patterns/ are inlined
+# into src/ by hand), so a change that touches only them has nothing to build,
+# preview or deploy. A change that also touches anything else still runs.
 on:
   push:
     branches: [main]
+    paths-ignore: &undeployed
+      - "*.md"
+      - "docs/**"
+      - "patterns/**"
+      - "skills/**"
+      - "scripts/**"
   pull_request:
     branches: [main]
+    paths-ignore: *undeployed
 
 permissions:
   contents: read
