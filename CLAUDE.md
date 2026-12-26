@@ -240,6 +240,12 @@ lists the three endpoints and the token path.
 `buildOnboardJson()` and `buildOnboardText()` both live in `onboard.ts`
 and must stay in sync when the protocol changes.
 
+**Every POST/PUT example that carries HTML uploads it from a file.** Never
+show the page inline in a `-d '{…}'` body: agents copy it and retype the
+whole page for each edit. The recipes are in `publish.from_file` and
+`iterate.new_version.from_file`, the markdown variant, and both copies of the
+skill. The e2e script runs the descriptor's commands as served.
+
 ## API design conventions (locked pre-launch)
 
 Reviewed against the `api-and-interface-design` skill (Hyrum's Law,
