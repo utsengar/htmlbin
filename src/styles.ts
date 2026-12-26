@@ -143,37 +143,6 @@ a:hover { color: var(--red); text-decoration-color: var(--red); }
 .head-meta a:hover .pkg { color: var(--red); }
 .head-meta .sep { color: var(--ink-softer); }
 
-/* live · v1 status pill — the only continuous motion on the page.
-   Solid green dot sits inside .head-meta as a "service is running"
-   signal; an ::after layer expands and fades to ping. Slow cadence
-   (2.6s) so it reads as a heartbeat, not a strobe. Disabled under
-   prefers-reduced-motion below. */
-.live-pill {
-  display: inline-flex; align-items: center; gap: 7px;
-  font-family: var(--mono); font-size: 12px;
-  color: var(--ink-soft);
-  letter-spacing: 0.01em;
-  user-select: none;
-  flex-shrink: 0;
-}
-.live-dot {
-  position: relative;
-  width: 7px; height: 7px; border-radius: 50%;
-  background: var(--green-dot);
-  display: inline-block;
-  flex: 0 0 auto;
-}
-.live-dot::after {
-  content: ""; position: absolute; inset: 0;
-  border-radius: 50%;
-  background: var(--green-dot);
-  animation: live-pulse 2.6s cubic-bezier(0, 0, 0.2, 1) infinite;
-}
-@keyframes live-pulse {
-  0%   { transform: scale(1);   opacity: 0.55; }
-  70%  { transform: scale(2.6); opacity: 0; }
-  100% { transform: scale(2.6); opacity: 0; }
-}
 /* Desktop hides the mobile-only @htmlbin/cli link — the install pill
    carries the brand cue here. Mobile rule below flips this. */
 .head-meta .cli-link-mobile { display: none; }
@@ -216,9 +185,14 @@ a:hover { color: var(--red); text-decoration-color: var(--red); }
      useful target without overflowing the top bar. */
   .head-meta .cli-pill,
   .head-meta .sep,
-  .head-meta .live-pill,
   .head-meta > a[href="/api/onboard"] { display: none; }
   .head-meta .cli-link-mobile { display: inline; }
+}
+
+/* No room for the path on a phone, and the request line right below
+   prints it in full, so drop it here rather than clip it to "/veri…". */
+@media (max-width: 480px) {
+  .crumb .slash, .crumb .verb, .crumb .path { display: none; }
 }
 
 /* ---------- main column ----------
@@ -344,6 +318,7 @@ hr.rule { display: none; }
   font-size: 17px;
   line-height: 1.65;
   color: var(--ink-2);
+  text-wrap: pretty;
 }
 .body p strong { color: var(--ink); font-weight: 600; }
 .body p em { font-style: normal; color: var(--red); font-weight: 500; }
@@ -516,9 +491,7 @@ code, .mono {
   to { opacity: 1; transform: none; filter: none; }
 }
 
-/* Honor system motion preference — kill the entrance animation and the
-   ping ring. The dot itself stays green (it's a status indicator, not
-   motion), but it stops pulsing. */
+/* Honor system motion preference — kill the entrance animation. */
 @media (prefers-reduced-motion: reduce) {
   .hero h1 .wf,
   .hero .hero-sub {
@@ -527,7 +500,6 @@ code, .mono {
     transform: none;
     filter: none;
   }
-  .live-dot::after { animation: none; display: none; }
 }
 
 /* ---------- prompt block ----------
@@ -867,10 +839,10 @@ code, .mono {
 .examples a:hover .kind { color: var(--red); }
 @media (max-width: 600px) {
   .examples a {
-    /* min-content sizes the slug column to the widest slug in the list,
-       so a 9-char id (/p/XXXXXXXXX = 12ch) doesn't push the caption out
-       while shorter 7-char legacy slugs still get tight alignment. */
-    grid-template-columns: min-content 1fr;
+    /* Each row is its own grid, so the slug column has to be a fixed
+       width for the captions to share one left edge. 12ch fits the
+       longest id, /p/XXXXXXXXX. */
+    grid-template-columns: 12ch 1fr;
     gap: 12px;
     font-size: 12.5px;
   }
@@ -895,7 +867,9 @@ code, .mono {
   outline: none;
 }
 .field input:focus { border-color: var(--red); }
-button.primary {
+/* a.primary too: the GitHub sign-in is a link, and without this it
+   rendered as plain text. */
+button.primary, a.primary {
   align-self: flex-start;
   background: var(--ink); color: var(--bg);
   border: 1px solid var(--ink);
@@ -905,7 +879,7 @@ button.primary {
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s;
 }
-button.primary:hover { background: var(--red); border-color: var(--red); }
+button.primary:hover, a.primary:hover { background: var(--red); border-color: var(--red); color: var(--bg); }
 /* Scoped to outrank ".body p", which otherwise sets the size and color. */
 .body .fineprint {
   font-family: var(--mono); font-size: 12px;
@@ -1106,21 +1080,27 @@ pre.lifecycle {
   font-size: 13px;
   font-family: var(--sans);
 }
+/* Same mark as every other page (DESIGN.md §4). */
+.viewer-bar .wordmark {
+  font-family: var(--mono); font-weight: 500; font-size: 13px;
+  letter-spacing: -0.01em; text-decoration: none;
+}
+.viewer-bar .wordmark:hover { color: var(--ink); }
+.viewer-bar .wordmark::before { content: "<"; color: var(--red); }
+.viewer-bar .wordmark::after  { content: ">"; color: var(--red); }
 .viewer-bar .sep { color: var(--ink-softer); font-family: var(--mono); }
-/* Title and description share the leftover space proportionally instead
-   of each being capped at a fixed slice of the viewport. The old
-   max-width:28vw / 24vw pair truncated a short title on a wide
-   screen while there was room to spare — a clipped label with no reason
-   to be clipped. Both still ellipsize, but only once they actually run
-   out of room, and the title gets twice the share of the description. */
+/* Title and description take their natural width and only ellipsize once
+   the bar runs out of room, the description first. Neither grows: a
+   growing title pushed the separator and description into the middle of
+   the bar, away from the title they belong to. */
 .viewer-bar .title {
   font-weight: 600; font-size: 14px; color: var(--ink);
-  flex: 2 1 auto; min-width: 8ch;
+  flex: 0 1 auto; min-width: 8ch;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .viewer-bar .desc {
   font-size: 13px; color: var(--ink-soft);
-  flex: 1 1 auto; min-width: 0;
+  flex: 0 4 auto; min-width: 0;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .viewer-bar .right {
@@ -1182,6 +1162,7 @@ iframe.canvas { border: 0; width: 100%; background: #fff; flex: 1; }
   margin: 0;
   max-width: 100%;
   word-break: break-word;
+  text-wrap: balance;
 }
 .gate-sub {
   font: 500 11px/1 var(--mono);
@@ -1290,7 +1271,13 @@ iframe.canvas { border: 0; width: 100%; background: #fff; flex: 1; }
 body.landing {
   --page: #F4F5F6;
   --card: #FFFFFF;
+  /* Two left edges, and only two: the shell (nav, frame, capabilities,
+     footer) and the column (everything you read or copy as code). */
   --lshell: 1080px;
+  --lcol: 760px;
+  --lpad: 22px;           /* inset shared by every strip and body */
+  /* The global value is 4.3:1 on this grey; this is 4.8:1. */
+  --ink-soft: #6B6B6B;
   background: var(--page);
   /* Texture, not decoration: it renders as dots, not a colour wash.
      The one gradient on the page. */
@@ -1350,19 +1337,21 @@ body.landing main { max-width: none; margin: 0; padding: 0; }
   font-size: clamp(38px, 5.6vw, 66px);
   line-height: 1.03; letter-spacing: -0.035em;
   font-weight: 700; max-width: 17ch;
+  text-wrap: balance;
   margin: 0 auto 22px;
 }
 .lhero .lede {
   font-size: 19.5px; line-height: 1.52;
   color: var(--ink-soft);
   max-width: 60ch; margin: 0 auto 34px;
+  text-wrap: balance;
 }
 
 /* ---------- the one action ---------- */
 /* No traffic lights. The reference set does not use fake window chrome
    and it was the most toy-like thing on the old fold. */
 .lbox {
-  max-width: 720px; margin: 0 auto;
+  max-width: var(--lcol); margin: 0 auto;
   background: var(--code-bg);
   border-radius: var(--r-lg);
   overflow: hidden; text-align: left;
@@ -1371,7 +1360,8 @@ body.landing main { max-width: none; margin: 0; padding: 0; }
 .lbox .strip {
   display: flex; align-items: center;
   border-bottom: 1px solid rgba(255,255,255,.08);
-  padding: 0 6px 0 4px;
+  /* less the tab's own 14px, so its label sits on the text's edge */
+  padding: 0 calc(var(--lpad) - 14px);
 }
 .lbox .strip .t {
   background: none; border: 0; cursor: pointer;
@@ -1396,7 +1386,7 @@ body.landing main { max-width: none; margin: 0; padding: 0; }
 /* All panes share one grid cell so the slab never jumps between tabs.
    That means it sizes to the tallest pane, so keep every payload to
    the same number of lines or the shorter ones show dead black. */
-.lbox .body { padding: 20px 22px 22px; display: grid; }
+.lbox .body { padding: 20px var(--lpad) 22px; display: grid; }
 .lbox pre {
   grid-area: 1 / 1;
   font-family: var(--mono); font-size: 13.5px; line-height: 1.75;
@@ -1422,7 +1412,7 @@ body.landing main { max-width: none; margin: 0; padding: 0; }
   margin: 22px auto 0;
   background: var(--red); color: #fff;
   border: 1px solid var(--red);
-  font-size: 14.5px; font-weight: 500;
+  font-family: inherit; font-size: 14.5px; font-weight: 500;
   padding: 12px 22px; border-radius: var(--r-md);
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s, transform 0.04s;
@@ -1433,14 +1423,14 @@ body.landing main { max-width: none; margin: 0; padding: 0; }
 .lcta svg { width: 15px; height: 15px; flex: 0 0 auto; }
 .lcta-fine {
   font-family: var(--mono); font-size: 11.5px;
-  color: var(--ink-softer); margin: 12px 0 0;
+  color: var(--ink-soft); margin: 12px 0 0;
 }
 
 /* ---------- works-with ---------- */
 /* No box per item. Seven outlined pills read as a tag list, and an
    empty mark slot inside each one read as an unchecked checkbox. */
 .works { max-width: 860px; margin: 38px auto 0; text-align: center; }
-.works-lab { font-size: 13.5px; color: var(--ink-softer); margin-bottom: 20px; }
+.works-lab { font-size: 13.5px; color: var(--ink-soft); margin-bottom: 20px; }
 .works-row {
   display: flex; flex-wrap: wrap; justify-content: center;
   align-items: center; gap: 14px 30px;
@@ -1459,7 +1449,8 @@ body.landing main { max-width: none; margin: 0; padding: 0; }
 .works-row .lg:hover svg { opacity: 1; }
 .works-fine {
   font-family: var(--mono); font-size: 11.5px; line-height: 1.9;
-  color: var(--ink-softer); margin-top: 18px;
+  color: var(--ink-soft); margin-top: 18px;
+  text-wrap: balance;
 }
 
 /* ---------- evidence ---------- */
@@ -1470,7 +1461,7 @@ body.landing main { max-width: none; margin: 0; padding: 0; }
 .lsec .eyebrow {
   font-family: var(--mono); font-size: 11px;
   letter-spacing: 0.1em; text-transform: uppercase;
-  color: var(--ink-softer); text-align: center; margin-bottom: 16px;
+  color: var(--ink-soft); text-align: center; margin-bottom: 16px;
 }
 .frame {
   background: var(--card); border: 1px solid var(--rule);
@@ -1479,11 +1470,12 @@ body.landing main { max-width: none; margin: 0; padding: 0; }
 }
 .frame .bar {
   display: flex; align-items: center; gap: 10px;
-  padding: 11px 16px; border-bottom: 1px solid var(--rule-soft);
+  padding: 11px var(--lpad); border-bottom: 1px solid var(--rule-soft);
+  white-space: nowrap;
   font-family: var(--mono); font-size: 12.5px; color: var(--ink-soft);
 }
 .frame .bar .u { color: var(--ink); font-weight: 500; }
-.frame .bar .ver { color: var(--ink-softer); }
+.frame .bar .ver { color: var(--ink-soft); }
 /* Was 11.5px in the faintest ink on the page, floated hard right by
    margin-left:auto — so it sat far from the version it acts on and read
    as decoration rather than a control. Now it follows the version, wears
@@ -1512,20 +1504,20 @@ body.landing main { max-width: none; margin: 0; padding: 0; }
 
 /* ---------- the onboard response, shown not illustrated ---------- */
 .onb {
-  max-width: 760px; margin: 0 auto;
+  max-width: var(--lcol); margin: 0 auto;
   background: var(--code-bg);
   border-radius: var(--r-lg); overflow: hidden;
   box-shadow: 0 1px 2px rgba(10,10,10,.06), 0 8px 24px -18px rgba(10,10,10,.28);
 }
 .onb .strip {
   display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
-  padding: 12px 18px; border-bottom: 1px solid rgba(255,255,255,.08);
+  padding: 12px var(--lpad); border-bottom: 1px solid rgba(255,255,255,.08);
   font-family: var(--mono); font-size: 12.5px;
   color: rgba(239,239,239,.9);
 }
 .onb .strip .m { color: var(--code-em); font-weight: 500; }
 .onb .strip .meta { margin-left: auto; color: rgba(239,239,239,.42); font-size: 11.5px; }
-.onb .body { padding: 16px 18px 20px; overflow-x: auto; }
+.onb .body { padding: 16px var(--lpad) 20px; overflow-x: auto; }
 .onb pre {
   font-family: var(--mono); font-size: 12.5px; line-height: 1.75;
   color: var(--code-fg); white-space: pre;
@@ -1537,15 +1529,21 @@ body.landing main { max-width: none; margin: 0; padding: 0; }
 .onb .c { color: var(--code-dim); font-style: normal; }
 
 /* ---------- capability list + examples, centred for this layout ---------- */
-body.landing .caps { max-width: 900px; margin: 0 auto; gap: 36px 52px; }
-body.landing .examples { max-width: 760px; margin: 0 auto; }
+body.landing .caps { margin: 0; gap: 36px 52px; }
+body.landing .cap p { max-width: 54ch; margin-bottom: 0; }
+body.landing .examples { max-width: var(--lcol); margin: 0 auto; }
+body.landing .examples a .kind { color: var(--ink-soft); }
+body.landing .examples a:hover .kind { color: var(--red); }
 body.landing .examples .cue { display: none; }
 /* Bottom spacing is padding, not margin, on purpose. As a margin it
    collapsed through main (padding:0) and out of body, so it landed
    outside the tinted background box and html's white showed through as
    a strip under the footer. Padding cannot collapse. */
 body.landing .footer-merged {
-  max-width: 900px;
+  /* Width carries the gutter, so the rule and both ends of the row stop
+     on the shell's edges instead of running off a narrow screen. */
+  width: calc(100% - 56px);
+  max-width: calc(var(--lshell) - 56px);
   margin: 70px auto 0;
   padding-bottom: 56px;
 }
@@ -1559,11 +1557,21 @@ body.landing { min-height: 100vh; }
   body.landing .caps { grid-template-columns: 1fr; gap: 30px; }
 }
 @media (max-width: 600px) {
+  body.landing { --lpad: 18px; }
   .lnav .in, .lhero, .lsec { padding-left: 20px; padding-right: 20px; }
+  body.landing .footer-merged { width: calc(100% - 40px); }
+  /* Two by two, so the marks share a column instead of wrapping 3 + 1. */
+  .works-row {
+    display: grid; grid-template-columns: max-content max-content;
+    gap: 14px 40px;
+  }
+  .frame .bar .go .wide { display: none; }
+  .onb .strip .meta { margin-left: 0; }
   .lhero h1 { font-size: 34px; max-width: none; }
   .lhero .lede { font-size: 17px; }
   .lbox pre { font-size: 12px; }
-  .frame iframe { height: 300px; }
+  /* Tall enough to finish the heading and the paragraph under it. */
+  .frame iframe { height: 440px; }
   .shot::after { height: 56px; }
 }
 `;
