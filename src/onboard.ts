@@ -99,7 +99,7 @@ export function buildOnboardJson(publicUrl: string): object {
           human_action:
             "Open verification_url, sign in with GitHub, check the code matches the one you printed, and approve.",
           note:
-            "Only human moment. We bind one htmlbin account per GitHub identity (read:user only — public username + id), so quotas and existing drops follow the human across machines. After this the agent is autonomous.",
+            "Only human moment. We bind one htmlbin account per GitHub identity (read:user and user:email — public username, id and primary email), so quotas and existing drops follow the human across machines. After this the agent is autonomous.",
         },
         {
           step: 3,
@@ -518,7 +518,8 @@ chmod 600 ./.htmlbin/token
 \`\`\`
 
 The verification URL drops the human onto a "Sign in with GitHub" page. We
-ask for the \`read:user\` scope only (public username + id) and bind one
+ask for the \`read:user\` and \`user:email\` scopes (public username, id and
+primary email, which is optional) and bind one
 htmlbin account per GitHub identity, so quotas and existing drops stick
 across devices. They then check that the page shows the code you printed and
 click "Approve agent". That is the only human step.

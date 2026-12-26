@@ -125,6 +125,7 @@ export type Approval = {
   code: string;
   githubUserId: number;
   githubLogin: string;
+  githubEmail: string | null;
   expiresAt: number;
 };
 
@@ -146,6 +147,7 @@ function approvalMessage(a: Approval): string {
     a.code,
     a.githubUserId,
     a.githubLogin,
+    a.githubEmail,
     a.expiresAt,
   ]);
 }

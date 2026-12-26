@@ -277,7 +277,7 @@ function userDetail(userId) {
 
   const [[user], tokens, drops, verifications, dropsTs] = runQueries([
     `
-    SELECT id, display_name, github_login, github_user_id, created_at
+    SELECT id, display_name, github_login, github_user_id, email, created_at
     FROM users WHERE id = '${userId}'
   `,
     `

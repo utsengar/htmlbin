@@ -36,12 +36,14 @@ assert_json() {
 form_field() { sed -n "s/.*name=\"$2\" value=\"\([^\"]*\)\".*/\1/p" "$1" | head -1; }
 
 # Submit the approve form the way a browser would. $1 = saved approve page,
-# $2 = approve|decline, $3 = output file, $4 = optional login override.
+# $2 = approve|decline, $3 = output file, $4 = optional login override,
+# $5 = optional email override.
 submit_approval() {
   curl -s -o "$3" -w "%{http_code}" -X POST "$BASE/auth/github/approve" \
     --data-urlencode "code=$(form_field "$1" code)" \
     --data-urlencode "github_user_id=$(form_field "$1" github_user_id)" \
     --data-urlencode "github_login=${4:-$(form_field "$1" github_login)}" \
+    --data-urlencode "github_email=${5:-$(form_field "$1" github_email)}" \
     --data-urlencode "expires_at=$(form_field "$1" expires_at)" \
     --data-urlencode "signature=$(form_field "$1" signature)" \
     --data-urlencode "decision=$2"
@@ -283,6 +285,8 @@ assert_eq "$(echo "$UNAPPROVED" | jq -r '.api_token // "none"')" "none" "no toke
 
 FORGED=$(submit_approval "$TMP/approve.html" approve "$TMP/forged.html" "someone-else")
 assert_eq "$FORGED" "400" "approval with a changed identity → 400"
+FORGED=$(submit_approval "$TMP/approve.html" approve "$TMP/forged.html" "" "other@example.test")
+assert_eq "$FORGED" "400" "approval with a changed email → 400"
 
 ARESP=$(submit_approval "$TMP/approve.html" approve "$TMP/verify.html")
 assert_eq "$ARESP" "200" "POST /auth/github/approve returns 200"

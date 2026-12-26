@@ -142,8 +142,8 @@ option, the CLI is usually fewer moving parts.
 ## Auth: device-code flow (one-time, human-in-the-loop)
 
 The human moment is a **Sign in with GitHub** click — htmlbin binds one
-account per GitHub identity (\`read:user\` scope only: public username +
-numeric id). Cycling tokens recycles the same account, so quotas and
+account per GitHub identity (\`read:user\` and \`user:email\` scopes: public
+username, numeric id and primary email). Cycling tokens recycles the same account, so quotas and
 existing drops follow the human across devices.
 
 \`\`\`

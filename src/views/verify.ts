@@ -80,7 +80,9 @@ export function verifyPage(
     <p class="lede">
       Your agent is asking us to mint a token. We need to know which
       human is here — sign in with GitHub, then your agent gets its
-      token. We only read your public username and id.
+      token. We only read your public username, id and primary email
+      address. The email is optional and only used to contact you about
+      your drops.
     </p>
 
     ${errorBlock}
@@ -139,6 +141,7 @@ export function approvePage(
     code: string;
     githubUserId: number;
     githubLogin: string;
+    githubEmail: string | null;
     expiresAt: number;
     label: string | null;
     signature: string;
@@ -176,6 +179,7 @@ export function approvePage(
       ${hidden("code", state.code)}
       ${hidden("github_user_id", state.githubUserId)}
       ${hidden("github_login", state.githubLogin)}
+      ${hidden("github_email", state.githubEmail ?? "")}
       ${hidden("expires_at", state.expiresAt)}
       ${hidden("signature", state.signature)}
       <div class="actions">
