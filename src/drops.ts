@@ -8,10 +8,25 @@ import {
   getVersion,
   listDropsByUser,
   listVersions,
-  rateLimit,
 } from "./db";
+import {
+  STILL_HELD,
+  bodiesDeleted,
+  deleteDropStatements,
+  deleteVersionStatements,
+  heldBinds,
+  holdNextVersion,
+  limitHit,
+  releaseVersion,
+  secondsToNextWindow,
+  slugTaken,
+  unfinishedDelete,
+} from "./writes";
 import { apiError } from "./errors";
+import { registerConnectorApi } from "./connectors";
+import { registerLiveApi } from "./live";
 import { purgeDrop } from "./edge-cache";
+import { deleteRepo } from "./git";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_TITLE = 200;
@@ -20,6 +35,8 @@ const MAX_CONTEXT_BYTES = 64 * 1024; // 64 KB
 const MAX_DROPS_PER_USER = 500;
 const MAX_VERSIONS_PER_DROP = 200;
 const MAX_DAILY_WRITES = 500;
+const WRITES_PER_MINUTE = { limit: 60, windowMs: 60_000 };
+const WRITES_PER_DAY = { limit: MAX_DAILY_WRITES, windowMs: 86_400_000 };
 // The runtime lets one request hold 6 storage connections; more just queue.
 const KV_DELETE_CONCURRENCY = 6;
 
@@ -45,6 +62,13 @@ export const apiRoutes = new Hono<{
 apiRoutes.use("/drops/*", authMiddleware);
 apiRoutes.use("/me", authMiddleware);
 apiRoutes.use("/tokens/*", authMiddleware);
+apiRoutes.use("/secrets", authMiddleware);
+apiRoutes.use("/secrets/*", authMiddleware);
+apiRoutes.use("/connect/*", authMiddleware);
+apiRoutes.use("/connectors/*", authMiddleware);
+
+registerLiveApi(apiRoutes);
+registerConnectorApi(apiRoutes);
 
 // ───────────────────────────────────────────────────────────────────────
 // /api/me — caller's identity, with token + drop count
@@ -185,80 +209,41 @@ apiRoutes.on(["GET", "HEAD"], "/drops", async (c) => {
 // ───────────────────────────────────────────────────────────────────────
 apiRoutes.post("/drops", async (c) => {
   const user = c.get("user");
+  const checked = await readCreateBody(c);
 
-  const writeRl = await rateLimit(c.env.DB, `write:${user.id}`, 60, 60_000);
-  if (!writeRl.ok) {
-    c.header("Retry-After", String(writeRl.retryAfter));
-    return apiError(
-      c,
-      "rate_limited",
-      "Write rate limit exceeded (60/min).",
-      429,
-      { retry_after_seconds: writeRl.retryAfter }
-    );
-  }
-  const dailyRl = await rateLimit(
-    c.env.DB,
-    `daily:${user.id}`,
-    MAX_DAILY_WRITES,
-    86_400_000
-  );
-  if (!dailyRl.ok) {
-    c.header("Retry-After", String(dailyRl.retryAfter));
+  // Limits, quota and slug check in one round trip. The daily hit runs first
+  // and counts only if the per-minute bucket still has room, so a write the
+  // minute limit refuses doesn't also use up the day.
+  const now = Date.now();
+  const minute = { bucket: `write:${user.id}`, ...WRITES_PER_MINUTE };
+  const daily = { bucket: `daily:${user.id}`, ...WRITES_PER_DAY };
+  let slug = generateSlug();
+  const [dailyHit, minuteHit, countRes, slugRes, staleRes] = await c.env.DB.batch<any>([
+    limitHit(c.env.DB, now, daily, minute),
+    limitHit(c.env.DB, now, minute),
+    c.env.DB.prepare(`SELECT COUNT(*) AS n FROM drops WHERE user_id = ?`).bind(
+      user.id
+    ),
+    slugTaken(c.env.DB, slug),
+    unfinishedDelete(c.env.DB, now),
+  ]);
+  finishOldDelete(c, staleRes);
+  if (!minuteHit!.results.length) return writeRateLimited(c, now);
+  if (!dailyHit!.results.length) {
+    const retryAfter = secondsToNextWindow(now, daily.windowMs);
+    c.header("Retry-After", String(retryAfter));
     return apiError(
       c,
       "daily_quota_exceeded",
       `Daily write quota of ${MAX_DAILY_WRITES} exceeded.`,
       429,
-      { max: MAX_DAILY_WRITES, retry_after_seconds: dailyRl.retryAfter }
+      { max: MAX_DAILY_WRITES, retry_after_seconds: retryAfter }
     );
   }
-
-  const body = (await c.req.json().catch(() => null)) as
-    | {
-        title?: string;
-        description?: string;
-        html?: string;
-        passcode?: string;
-        context?: string;
-        metadata?: unknown;
-      }
-    | null;
-  if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
-
-  const badTypes = nonStringFields(body as Record<string, unknown>, [
-    "title", "description", "html", "passcode", "context",
-  ]);
-  if (badTypes.length > 0)
-    return apiError(
-      c,
-      "invalid_arg",
-      `These fields must be strings: ${badTypes.join(", ")}.`,
-      400,
-      { fields: badTypes }
-    );
-
-  const valid = validateCreateBody(body);
-  if (valid.error)
-    return apiError(c, valid.error.code, valid.error.message, 400, valid.error.details);
-
-  // Optional metadata bag — store {} if omitted, validated JSON otherwise.
-  let metadataRaw = "{}";
-  if (body.metadata !== undefined) {
-    const m = validateMetadata(body.metadata);
-    if (!m.ok) return apiError(c, "invalid_arg", m.message, 400, m.details);
-    metadataRaw = m.raw;
-  }
-
-  const { title, description, html, passcode, context } = valid.value;
+  if (checked instanceof Response) return checked;
 
   // Per-user drop quota — 429 since it's a "too many" condition.
-  const countRow = await c.env.DB.prepare(
-    `SELECT COUNT(*) as n FROM drops WHERE user_id = ?`
-  )
-    .bind(user.id)
-    .first<{ n: number }>();
-  if ((countRow?.n ?? 0) >= MAX_DROPS_PER_USER) {
+  if ((countRes!.results[0]?.n ?? 0) >= MAX_DROPS_PER_USER) {
     return apiError(
       c,
       "quota_exceeded",
@@ -268,28 +253,38 @@ apiRoutes.post("/drops", async (c) => {
     );
   }
 
-  // Slug
-  let slug = generateSlug(title);
-  for (let i = 0; i < 5; i++) {
-    if (!(await getDrop(c.env.DB, slug))) break;
-    slug = generateSlug(title);
+  if (slugRes!.results.length) {
+    for (let i = 0; i < 5; i++) {
+      slug = generateSlug();
+      if (!(await slugTaken(c.env.DB, slug).first())) break;
+    }
   }
 
   // Passcode (stored in the legacy `password_hash` / `password_salt` columns
   // — the columns predate the user-facing rename to "passcode" but the
   // hashing semantics are identical).
-  let passcodeHash: string | null = null;
-  let passcodeSalt: string | null = null;
-  if (passcode) {
-    const { hash, salt } = await hashPassword(passcode);
-    passcodeHash = hash;
-    passcodeSalt = salt;
-  }
+  const { title, description, html, passcode, context, metadataRaw, responsesEnabled } = checked;
+  const hashed = passcode ? await hashPassword(passcode) : null;
 
-  const now = Date.now();
-  const sizeBytes = byteLength(html);
+  const created: Drop = {
+    slug,
+    user_id: user.id,
+    title,
+    description,
+    password_hash: hashed?.hash ?? null,
+    password_salt: hashed?.salt ?? null,
+    latest_version: 1,
+    view_count: 0,
+    metadata: metadataRaw,
+    responses_enabled: responsesEnabled ? 1 : 0,
+    created_at: Date.now(),
+    updated_at: 0,
+  };
+  created.updated_at = created.created_at;
+
+  // Body first, rows second: a drop is never visible before its HTML is. If the
+  // commit reports an error it may still have landed, so the body stays.
   await c.env.DROPS_KV.put(`html:${slug}:v1`, html);
-
   await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT INTO drops
@@ -297,17 +292,22 @@ apiRoutes.post("/drops", async (c) => {
           latest_version, view_count, metadata, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`
     ).bind(
-      slug, user.id, title, description, passcodeHash, passcodeSalt,
-      metadataRaw, now, now
+      slug, user.id, title, description, created.password_hash,
+      created.password_salt, metadataRaw, created.created_at,
+      created.updated_at
     ),
     c.env.DB.prepare(
       `INSERT INTO versions (slug, version, size_bytes, context, created_at)
        VALUES (?, 1, ?, ?, ?)`
-    ).bind(slug, sizeBytes, context || null, now),
+    ).bind(slug, byteLength(html), context || null, created.created_at),
+    // Its own statement, and only when asked for: deployments that haven't
+    // applied migrations/0003 yet keep publishing normally.
+    ...setResponsesEnabled(c.env.DB, slug, responsesEnabled),
   ]);
 
-  const created = await getDrop(c.env.DB, slug);
-  return c.json(serializeDrop(created!, c.env.PUBLIC_URL), 201);
+  // Answer from the values just written. Re-reading the row could fail after
+  // the drop was saved, and the caller's retry would then make a duplicate.
+  return c.json(serializeDrop(created, c.env.PUBLIC_URL), 201);
 });
 
 // ───────────────────────────────────────────────────────────────────────
@@ -319,25 +319,35 @@ apiRoutes.put("/drops/:slug", async (c) => {
   const slug = c.req.param("slug");
   if (!isValidSlug(slug))
     return apiError(c, "invalid_slug", "Slug must be 6–12 base62 chars.", 400);
+  const checked = await readUpdateBody(c);
 
-  const writeRl = await rateLimit(c.env.DB, `write:${user.id}`, 60, 60_000);
-  if (!writeRl.ok) {
-    c.header("Retry-After", String(writeRl.retryAfter));
-    return apiError(
-      c,
-      "rate_limited",
-      "Write rate limit exceeded (60/min).",
-      429,
-      { retry_after_seconds: writeRl.retryAfter }
-    );
-  }
+  // Ownership, limit and version number in one round trip. The number is taken
+  // before the limit hit so it can see whether that hit will be allowed. A body
+  // we'll refuse doesn't take one.
+  const now = Date.now();
+  const minute = { bucket: `write:${user.id}`, ...WRITES_PER_MINUTE };
+  const [dropRes, heldRes, minuteHit, staleRes] = await c.env.DB.batch<any>([
+    c.env.DB.prepare(`SELECT * FROM drops WHERE slug = ?`).bind(slug),
+    checked instanceof Response
+      ? c.env.DB.prepare(`SELECT 1 LIMIT 0`)
+      : holdNextVersion(c.env.DB, now, slug, user.id, minute),
+    limitHit(c.env.DB, now, minute),
+    unfinishedDelete(c.env.DB, now),
+  ]);
+  finishOldDelete(c, staleRes);
 
-  const drop = await getDrop(c.env.DB, slug);
+  const version = heldRes!.results[0]?.count as number | undefined;
+  if (!minuteHit!.results.length) return writeRateLimited(c, now);
+  const drop = dropRes!.results[0] as Drop | undefined;
   if (!drop) return apiError(c, "not_found", "No such drop.", 404);
   if (drop.user_id !== user.id)
     return apiError(c, "forbidden", "This drop belongs to another user.", 403);
-
-  if (drop.latest_version >= MAX_VERSIONS_PER_DROP)
+  if (
+    drop.latest_version >= MAX_VERSIONS_PER_DROP ||
+    (version && version > MAX_VERSIONS_PER_DROP)
+  ) {
+    if (version)
+      c.executionCtx.waitUntil(releaseVersion(c.env.DB, slug, version).run());
     return apiError(
       c,
       "version_limit_reached",
@@ -345,105 +355,50 @@ apiRoutes.put("/drops/:slug", async (c) => {
       429,
       { max: MAX_VERSIONS_PER_DROP }
     );
-
-  const body = (await c.req.json().catch(() => null)) as
-    | {
-        title?: string;
-        description?: string;
-        html?: string;
-        context?: string;
-        metadata?: unknown;
-      }
-    | null;
-  if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
-
-  const badTypes = nonStringFields(body as Record<string, unknown>, [
-    "title", "description", "html", "context",
-  ]);
-  if (badTypes.length > 0)
-    return apiError(
-      c,
-      "invalid_arg",
-      `These fields must be strings: ${badTypes.join(", ")}.`,
-      400,
-      { fields: badTypes }
-    );
-
-  // PUT minted a new version; html is required. Metadata-only updates use PATCH.
-  if (body.html === undefined || body.html === "")
-    return apiError(
-      c,
-      "html_required",
-      "PUT mints a new version and requires `html`. For metadata-only edits, use PATCH.",
-      400
-    );
-
-  // Optional metadata replace alongside the new version. null when absent,
-  // JSON string when caller is updating (including {} to clear).
-  let metadataRaw: string | null = null;
-  if (body.metadata !== undefined) {
-    const m = validateMetadata(body.metadata);
-    if (!m.ok) return apiError(c, "invalid_arg", m.message, 400, m.details);
-    metadataRaw = m.raw;
   }
+  if (checked instanceof Response) return checked;
+  if (!version) throw new Error("no version number for an allowed update");
 
-  const sizeBytes = byteLength(body.html);
-  if (sizeBytes > MAX_HTML_BYTES)
-    return apiError(c, "html_too_large", `HTML exceeds ${MAX_HTML_BYTES} bytes.`, 400, {
-      max_bytes: MAX_HTML_BYTES,
-    });
-
-  const title = body.title?.trim();
-  const description = body.description?.trim();
-  if (title !== undefined && title.length === 0)
-    return apiError(c, "title_required", "Title cannot be an empty string.", 400);
-  if (title && title.length > MAX_TITLE)
-    return apiError(c, "title_too_long", `Title exceeds ${MAX_TITLE} chars.`, 400, {
-      max: MAX_TITLE,
-    });
-  if (description && description.length > MAX_DESCRIPTION)
-    return apiError(
-      c,
-      "description_too_long",
-      `Description exceeds ${MAX_DESCRIPTION} chars.`,
-      400,
-      { max: MAX_DESCRIPTION }
-    );
-  if (body.context && byteLength(body.context) > MAX_CONTEXT_BYTES)
-    return apiError(
-      c,
-      "context_too_large",
-      `Context exceeds ${MAX_CONTEXT_BYTES} bytes.`,
-      400,
-      { max_bytes: MAX_CONTEXT_BYTES }
-    );
-
-  const now = Date.now();
-  const nextVersion = drop.latest_version + 1;
-  await c.env.DROPS_KV.put(`html:${slug}:v${nextVersion}`, body.html);
-
-  await c.env.DB.batch([
+  // Body first, rows second: a version is never visible before its HTML is. If
+  // either step reports an error it may still have landed, so nothing is undone
+  // here (see holdNextVersion).
+  const { title, description, html, context, metadataRaw, responsesEnabled } = checked;
+  await c.env.DROPS_KV.put(`html:${slug}:v${version}`, html);
+  const savedAt = Date.now();
+  const held = heldBinds(slug, version, now);
+  const saved = await c.env.DB.batch<any>([
+    // Before the UPDATE, so the row it returns has the new setting.
+    ...setResponsesEnabled(c.env.DB, slug, responsesEnabled),
     c.env.DB.prepare(
       `INSERT INTO versions (slug, version, size_bytes, context, created_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).bind(slug, nextVersion, sizeBytes, body.context || null, now),
+       SELECT slug, ?, ?, ?, ? FROM drops
+        WHERE slug = ? AND user_id = ? AND ${STILL_HELD}`
+    ).bind(version, byteLength(html), context || null, savedAt, slug, user.id, ...held),
     c.env.DB.prepare(
       `UPDATE drops
           SET title = COALESCE(?, title),
               description = COALESCE(?, description),
               metadata = COALESCE(?, metadata),
-              latest_version = ?,
+              latest_version = MAX(latest_version, ?),
               updated_at = ?
-        WHERE slug = ? AND user_id = ?`
+        WHERE slug = ? AND user_id = ? AND ${STILL_HELD}
+        RETURNING *`
     ).bind(
       title ?? null, description ?? null, metadataRaw,
-      nextVersion, now, slug, user.id
+      version, savedAt, slug, user.id, ...held
     ),
+    releaseVersion(c.env.DB, slug, version),
   ]);
-
+  const updated = saved[saved.length - 2]!.results[0] as Drop | undefined;
+  if (!updated) {
+    // The drop was deleted while this update was in flight. Its slug is never
+    // given to another drop, so the body can go.
+    if (await getDrop(c.env.DB, slug)) throw new Error("version number expired");
+    c.executionCtx.waitUntil(c.env.DROPS_KV.delete(`html:${slug}:v${version}`));
+    return apiError(c, "not_found", "No such drop.", 404);
+  }
   await purgeDrop(slug);
-  const updated = await getDrop(c.env.DB, slug);
-  return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
+  return c.json(serializeDrop(updated, c.env.PUBLIC_URL));
 });
 
 // ───────────────────────────────────────────────────────────────────────
@@ -466,6 +421,7 @@ apiRoutes.patch("/drops/:slug", async (c) => {
         description?: string;
         html?: string;
         metadata?: unknown;
+        responses_enabled?: unknown;
       }
     | null;
   if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
@@ -507,6 +463,9 @@ apiRoutes.patch("/drops/:slug", async (c) => {
       { max: MAX_DESCRIPTION }
     );
 
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
+
   // Replace-whole semantics: absent → untouched, {} → cleared, {k:v} → overwrite.
   let metadataRaw: string | null = null;
   if (body.metadata !== undefined) {
@@ -515,23 +474,26 @@ apiRoutes.patch("/drops/:slug", async (c) => {
     metadataRaw = m.raw;
   }
 
-  await c.env.DB.prepare(
+  for (const q of setResponsesEnabled(c.env.DB, slug, body.responses_enabled))
+    await q.run();
+  const updated = await c.env.DB.prepare(
     `UPDATE drops
         SET title = COALESCE(?, title),
             description = COALESCE(?, description),
             metadata = COALESCE(?, metadata),
             updated_at = ?
-      WHERE slug = ? AND user_id = ?`
+      WHERE slug = ? AND user_id = ?
+      RETURNING *`
   )
     .bind(
       title ?? null, description ?? null, metadataRaw,
       Date.now(), slug, user.id
     )
-    .run();
-
+    .first<Drop>();
+  // Deleted since the check above.
+  if (!updated) return apiError(c, "not_found", "No such drop.", 404);
   await purgeDrop(slug);
-  const updated = await getDrop(c.env.DB, slug);
-  return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
+  return c.json(serializeDrop(updated, c.env.PUBLIC_URL));
 });
 
 // ───────────────────────────────────────────────────────────────────────
@@ -613,14 +575,23 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
   if (!isValidSlug(slug) || !Number.isFinite(n) || n < 1)
     return apiError(c, "invalid_arg", "Slug or version is malformed.", 400);
 
-  const drop = await getDrop(c.env.DB, slug);
+  // The git copy first: its history would still hold the deleted page. If the
+  // delete is refused below, the next clone just builds it again.
+  await deleteRepo(c.env, slug, user.id);
+  const now = Date.now();
+  const dropRow = c.env.DB.prepare(`SELECT * FROM drops WHERE slug = ?`).bind(slug);
+  const results = await c.env.DB.batch<any>([
+    dropRow,
+    c.env.DB.prepare(`SELECT version FROM versions WHERE slug = ?`).bind(slug),
+    ...deleteVersionStatements(c.env.DB, now, slug, user.id, n),
+    dropRow,
+  ]);
+  const drop = results[0]!.results[0] as Drop | undefined;
   if (!drop) return apiError(c, "not_found", "No such drop.", 404);
   if (drop.user_id !== user.id)
     return apiError(c, "forbidden", "This drop belongs to another user.", 403);
-
-  const versions = await listVersions(c.env.DB, slug);
-  const target = versions.find((v) => v.version === n);
-  if (!target)
+  const versions = results[1]!.results as { version: number }[];
+  if (!versions.some((v) => v.version === n))
     return apiError(c, "version_not_found", "No such version on this drop.", 404);
   if (versions.length <= 1)
     return apiError(
@@ -630,27 +601,19 @@ apiRoutes.delete("/drops/:slug/v/:n", async (c) => {
       409
     );
 
-  await c.env.DROPS_KV.delete(`html:${slug}:v${n}`);
-  await c.env.DB.prepare(
-    `DELETE FROM versions WHERE slug = ? AND version = ?`
-  )
-    .bind(slug, n)
-    .run();
-
-  if (n === drop.latest_version) {
-    const newLatest = Math.max(
-      ...versions.filter((v) => v.version !== n).map((v) => v.version)
-    );
-    await c.env.DB.prepare(
-      `UPDATE drops SET latest_version = ?, updated_at = ? WHERE slug = ?`
-    )
-      .bind(newLatest, Date.now(), slug)
-      .run();
-  }
-
+  // Again, in case someone cloned while the version was being removed.
+  await deleteRepo(c.env, slug, user.id);
   await purgeDrop(slug);
-  const updated = await getDrop(c.env.DB, slug);
-  return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
+  // The version is already gone for every reader. Its number is free again only
+  // once its body is surely gone; if this fails, deleting the drop removes it.
+  try {
+    if (await deleteKey(c.env.DROPS_KV, `html:${slug}:v${n}`))
+      await releaseVersion(c.env.DB, slug, n).run();
+  } catch (e) {
+    console.error("version body left to delete", slug, n, e);
+  }
+  const updated = results[results.length - 1]!.results[0] as Drop;
+  return c.json(serializeDrop(updated, c.env.PUBLIC_URL));
 });
 
 // ───────────────────────────────────────────────────────────────────────
@@ -662,30 +625,31 @@ apiRoutes.delete("/drops/:slug", async (c) => {
   if (!isValidSlug(slug))
     return apiError(c, "invalid_slug", "Slug must be 6–12 base62 chars.", 400);
 
-  const drop = await getDrop(c.env.DB, slug);
+  // Rows first, in one transaction: from here on no route can serve the drop.
+  // The same transaction notes which bodies are left to remove, so a failed or
+  // interrupted cleanup is finished by the next write instead of forgotten.
+  const now = Date.now();
+  const [dropRes, ...rest] = await c.env.DB.batch<any>([
+    c.env.DB.prepare(`SELECT * FROM drops WHERE slug = ?`).bind(slug),
+    ...deleteDropStatements(c.env.DB, now, slug, user.id),
+    c.env.DB.prepare(`SELECT count FROM rate_limits WHERE bucket = ?`).bind(
+      `delete:${slug}`
+    ),
+    unfinishedDelete(c.env.DB, now),
+  ]);
+  finishOldDelete(c, rest[rest.length - 1]);
+
+  const drop = dropRes!.results[0] as Drop | undefined;
   if (!drop) return apiError(c, "not_found", "No such drop.", 404);
   if (drop.user_id !== user.id)
     return apiError(c, "forbidden", "This drop belongs to another user.", 403);
 
-  // Bodies first, rows last. The row is the only record that bodies exist,
-  // so if a delete fails the owner still has a drop to retry against, and a
-  // 204 always means every body is gone. waitUntil lets the work finish if
-  // the client disconnects; allSettled because `await work` already reports
-  // the error.
-  const work = (async () => {
-    await deleteBodies(c.env.DROPS_KV, slug, drop.latest_version);
-    await c.env.DB.batch([
-      c.env.DB.prepare(`DELETE FROM versions WHERE slug = ?`).bind(slug),
-      c.env.DB.prepare(`DELETE FROM drops WHERE slug = ? AND user_id = ?`).bind(
-        slug,
-        user.id
-      ),
-    ]);
-    await purgeDrop(slug);
-  })();
-  c.executionCtx.waitUntil(Promise.allSettled([work]));
-  await work;
-
+  const highest = rest[rest.length - 2]!.results[0].count as number;
+  // waitUntil as well, so the purge still happens if the client disconnects.
+  const purged = purgeDrop(slug);
+  c.executionCtx.waitUntil(purged);
+  c.executionCtx.waitUntil(deleteBodies(c.env, slug, highest));
+  await purged;
   return new Response(null, { status: 204 });
 });
 
@@ -709,13 +673,14 @@ apiRoutes.post("/drops/:slug/passcode", async (c) => {
   if (!body || typeof body.passcode !== "string")
     return apiError(c, "passcode_required", "Body must include `passcode`.", 400);
 
+  let updated: Drop | null;
   if (body.passcode === "") {
-    await c.env.DB.prepare(
+    updated = await c.env.DB.prepare(
       `UPDATE drops SET password_hash = NULL, password_salt = NULL,
-              updated_at = ? WHERE slug = ?`
+              updated_at = ? WHERE slug = ? RETURNING *`
     )
       .bind(Date.now(), slug)
-      .run();
+      .first<Drop>();
   } else {
     if (body.passcode.length < 4)
       return apiError(
@@ -726,40 +691,223 @@ apiRoutes.post("/drops/:slug/passcode", async (c) => {
         { min: 4 }
       );
     const { hash, salt } = await hashPassword(body.passcode);
-    await c.env.DB.prepare(
+    updated = await c.env.DB.prepare(
       `UPDATE drops SET password_hash = ?, password_salt = ?, updated_at = ?
-         WHERE slug = ?`
+         WHERE slug = ? RETURNING *`
     )
       .bind(hash, salt, Date.now(), slug)
-      .run();
+      .first<Drop>();
   }
 
+  // Deleted since the check above.
+  if (!updated) return apiError(c, "not_found", "No such drop.", 404);
   await purgeDrop(slug);
-  const updated = await getDrop(c.env.DB, slug);
-  return c.json(serializeDrop(updated!, c.env.PUBLIC_URL));
+  return c.json(serializeDrop(updated, c.env.PUBLIC_URL));
 });
 
 // ───────────────────────────────────────────────────────────────────────
 // Helpers
 // ───────────────────────────────────────────────────────────────────────
 
-// Delete the KV bodies for v1..latest, a few at a time. Waits for every lane
-// to stop before throwing, so nothing is still running when the caller sees
-// the error.
+// Finish one interrupted delete that a write's batch turned up.
+function finishOldDelete(c: any, found: D1Result<any> | undefined): void {
+  const old = found?.results[0] as { slug: string; latest: number } | undefined;
+  if (old) c.executionCtx.waitUntil(deleteBodies(c.env, old.slug, old.latest));
+}
+
+// Deletes are repeatable, so ride out a brief storage error. Returns whether
+// the first try worked: after an error, that try may still land later.
+async function deleteKey(kv: KVNamespace, key: string): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await kv.delete(key);
+      return attempt === 1;
+    } catch (e) {
+      if (attempt === 3) throw e;
+      await new Promise((r) => setTimeout(r, 200 * attempt));
+    }
+  }
+}
+
+// Delete the KV bodies for v1..latest, a few at a time, then the note that
+// they were left to delete. If anything fails the note stays.
 async function deleteBodies(
-  kv: KVNamespace,
+  env: Bindings,
   slug: string,
   latest: number
 ): Promise<void> {
   let next = 1;
   const lane = async () => {
-    while (next <= latest) await kv.delete(`html:${slug}:v${next++}`);
+    while (next <= latest) await deleteKey(env.DROPS_KV, `html:${slug}:v${next++}`);
   };
   const lanes = await Promise.allSettled(
     Array.from({ length: KV_DELETE_CONCURRENCY }, lane)
   );
   const failed = lanes.find((l) => l.status === "rejected");
-  if (failed) throw failed.reason;
+  if (failed) {
+    console.error("drop bodies left to delete", slug, failed.reason);
+    return;
+  }
+  await deleteRepo(env, slug); // keeps the note if it fails
+  await bodiesDeleted(env.DB, slug).run();
+}
+
+// Parse and validate a create body. Returns the error response to send, or the
+// clean values. Pure: the caller decides when a problem is reported, because
+// rate limits take precedence over a bad body.
+async function readCreateBody(
+  c: any
+): Promise<
+  | Response
+  | (CreateBody & { metadataRaw: string; responsesEnabled?: boolean })
+> {
+  const body = (await c.req.json().catch(() => null)) as
+    | {
+        title?: string;
+        description?: string;
+        html?: string;
+        passcode?: string;
+        context?: string;
+        metadata?: unknown;
+        responses_enabled?: unknown;
+      }
+    | null;
+  if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
+
+  const badTypes = nonStringFields(body as Record<string, unknown>, [
+    "title", "description", "html", "passcode", "context",
+  ]);
+  if (badTypes.length > 0)
+    return apiError(
+      c,
+      "invalid_arg",
+      `These fields must be strings: ${badTypes.join(", ")}.`,
+      400,
+      { fields: badTypes }
+    );
+
+  const valid = validateCreateBody(body);
+  if (valid.error)
+    return apiError(c, valid.error.code, valid.error.message, 400, valid.error.details);
+
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
+
+  // Optional metadata bag — store {} if omitted, validated JSON otherwise.
+  let metadataRaw = "{}";
+  if (body.metadata !== undefined) {
+    const m = validateMetadata(body.metadata);
+    if (!m.ok) return apiError(c, "invalid_arg", m.message, 400, m.details);
+    metadataRaw = m.raw;
+  }
+
+  return { ...valid.value, metadataRaw, responsesEnabled: body.responses_enabled };
+}
+
+// Same for an update. `metadataRaw` is null when the caller left it out.
+async function readUpdateBody(c: any): Promise<
+  | Response
+  | {
+      title?: string;
+      description?: string;
+      html: string;
+      context?: string;
+      metadataRaw: string | null;
+      responsesEnabled?: boolean;
+    }
+> {
+  const body = (await c.req.json().catch(() => null)) as
+    | {
+        title?: string;
+        description?: string;
+        html?: string;
+        context?: string;
+        metadata?: unknown;
+        responses_enabled?: unknown;
+      }
+    | null;
+  if (!body) return apiError(c, "invalid_json", "Request body must be JSON.", 400);
+
+  const badTypes = nonStringFields(body as Record<string, unknown>, [
+    "title", "description", "html", "context",
+  ]);
+  if (badTypes.length > 0)
+    return apiError(
+      c,
+      "invalid_arg",
+      `These fields must be strings: ${badTypes.join(", ")}.`,
+      400,
+      { fields: badTypes }
+    );
+
+  // PUT minted a new version; html is required. Metadata-only updates use PATCH.
+  if (body.html === undefined || body.html === "")
+    return apiError(
+      c,
+      "html_required",
+      "PUT mints a new version and requires `html`. For metadata-only edits, use PATCH.",
+      400
+    );
+
+  if (body.responses_enabled !== undefined && typeof body.responses_enabled !== "boolean")
+    return apiError(c, "invalid_arg", "`responses_enabled` must be true or false.", 400);
+
+  // Optional metadata replace alongside the new version. null when absent,
+  // JSON string when caller is updating (including {} to clear).
+  let metadataRaw: string | null = null;
+  if (body.metadata !== undefined) {
+    const m = validateMetadata(body.metadata);
+    if (!m.ok) return apiError(c, "invalid_arg", m.message, 400, m.details);
+    metadataRaw = m.raw;
+  }
+
+  const sizeBytes = byteLength(body.html);
+  if (sizeBytes > MAX_HTML_BYTES)
+    return apiError(c, "html_too_large", `HTML exceeds ${MAX_HTML_BYTES} bytes.`, 400, {
+      max_bytes: MAX_HTML_BYTES,
+    });
+
+  const title = body.title?.trim();
+  const description = body.description?.trim();
+  if (title !== undefined && title.length === 0)
+    return apiError(c, "title_required", "Title cannot be an empty string.", 400);
+  if (title && title.length > MAX_TITLE)
+    return apiError(c, "title_too_long", `Title exceeds ${MAX_TITLE} chars.`, 400, {
+      max: MAX_TITLE,
+    });
+  if (description && description.length > MAX_DESCRIPTION)
+    return apiError(
+      c,
+      "description_too_long",
+      `Description exceeds ${MAX_DESCRIPTION} chars.`,
+      400,
+      { max: MAX_DESCRIPTION }
+    );
+  if (body.context && byteLength(body.context) > MAX_CONTEXT_BYTES)
+    return apiError(
+      c,
+      "context_too_large",
+      `Context exceeds ${MAX_CONTEXT_BYTES} bytes.`,
+      400,
+      { max_bytes: MAX_CONTEXT_BYTES }
+    );
+
+  return {
+    title, description, html: body.html, context: body.context, metadataRaw,
+    responsesEnabled: body.responses_enabled,
+  };
+}
+
+function writeRateLimited(c: any, now: number): Response {
+  const retryAfter = secondsToNextWindow(now, WRITES_PER_MINUTE.windowMs);
+  c.header("Retry-After", String(retryAfter));
+  return apiError(
+    c,
+    "rate_limited",
+    "Write rate limit exceeded (60/min).",
+    429,
+    { retry_after_seconds: retryAfter }
+  );
 }
 
 // Defensive runtime check at JSON-body boundaries: JSON.parse will happily
@@ -776,6 +924,12 @@ function nonStringFields(
   );
 }
 
+function setResponsesEnabled(db: D1Database, slug: string, value: unknown) {
+  return typeof value === "boolean"
+    ? [db.prepare(`UPDATE drops SET responses_enabled = ? WHERE slug = ?`).bind(value ? 1 : 0, slug)]
+    : [];
+}
+
 // Canonical Drop JSON shape — every mutating + read endpoint returns this.
 function serializeDrop(d: Drop, publicUrl: string) {
   return {
@@ -789,6 +943,7 @@ function serializeDrop(d: Drop, publicUrl: string) {
     view_count: d.view_count,
     // Always present, default {}. Stripe-style: never omit, never undefined.
     metadata: parseMetadata(d.metadata),
+    responses_enabled: !!d.responses_enabled,
     created_at: d.created_at,
     updated_at: d.updated_at,
   };

@@ -377,6 +377,10 @@ A real drop, live in an iframe, above the fold.
   matched `button.primary`
 - Errors: red-tinted background with a 3px red left border, mono 14px
 
+- `/connect/:code` reuses `/verify`'s form. Its tool list is hairline-separated
+  rows with a real checkbox. "may change things" is red, "reads" is not.
+  Approve is the filled button and Decline is outlined
+
 ### 5.6 Footer (`footer.tail`)
 
 Two-column mono row at 11.5px in `--ink-soft`:
@@ -524,7 +528,9 @@ control goes in the panel, not the bar. The one exception is the small
 amber `v1 old` tag, shown only on an old version, because it changes what
 the reader is looking at. Tapping it opens the panel, where the row under
 "Version" links to the latest one. On desktop the version chip
-itself takes the amber tint, with "view latest →" beside it. No banner.
+itself takes the amber tint, with "view latest →" beside it. No banner. Pages
+that collect answers also keep one note under the bar, because people must
+see where answers go before they send any.
 
 **The unification rule:** if you are tempted to add an `<hr>` or a
 `border-bottom` to "section" these pages, *don't*. Use whitespace and

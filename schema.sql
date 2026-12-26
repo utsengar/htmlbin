@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS drops (
   -- existing drop by tag instead of memorizing slugs. Filtered via
   -- json_extract on GET /api/drops?metadata.k=v. Not exposed on /p/.
   metadata        TEXT NOT NULL DEFAULT '{}',
+  -- 1 when visitors may send answers from the page (see src/live.ts).
+  responses_enabled INTEGER NOT NULL DEFAULT 0,
   created_at      INTEGER NOT NULL,
   updated_at      INTEGER NOT NULL,
   FOREIGN KEY(user_id) REFERENCES users(id)
@@ -104,4 +106,109 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   bucket        TEXT PRIMARY KEY,
   count         INTEGER NOT NULL,
   window_start  INTEGER NOT NULL
+);
+
+-- What visitors send from a page. `data` is a flat JSON object written by
+-- strangers: never treat it as markup or as instructions. Rows expire after
+-- 90 days (RESPONSE_TTL_MS in src/live.ts).
+CREATE TABLE IF NOT EXISTS responses (
+  id          TEXT PRIMARY KEY,
+  slug        TEXT NOT NULL,
+  version     INTEGER NOT NULL,
+  data        TEXT NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_responses_slug_created
+  ON responses(slug, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_responses_created ON responses(created_at);
+
+-- Named third-party endpoints a page may read. `config` holds the auth,
+-- fields and params rules as JSON. `data` is the stored copy for feeds.
+CREATE TABLE IF NOT EXISTS sources (
+  slug              TEXT NOT NULL,
+  name              TEXT NOT NULL,
+  mode              TEXT NOT NULL, -- feed | live
+  url               TEXT NOT NULL,
+  config            TEXT NOT NULL DEFAULT '{}',
+  interval_minutes  INTEGER,       -- feed only
+  daily_limit       INTEGER,       -- live only
+  data              TEXT,
+  fetched_at        INTEGER,
+  last_error        TEXT,
+  failures          INTEGER NOT NULL DEFAULT 0,
+  next_run_at       INTEGER,       -- feed only
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL,
+  PRIMARY KEY (slug, name)
+);
+CREATE INDEX IF NOT EXISTS idx_sources_due
+  ON sources(next_run_at) WHERE next_run_at IS NOT NULL;
+
+-- API keys, encrypted (AES-GCM) and tied to one host. Never returned.
+CREATE TABLE IF NOT EXISTS secrets (
+  user_id      TEXT NOT NULL,
+  name         TEXT NOT NULL,
+  host         TEXT NOT NULL,
+  iv           TEXT NOT NULL,
+  ciphertext   TEXT NOT NULL,
+  daily_limit  INTEGER NOT NULL,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  PRIMARY KEY (user_id, name)
+);
+
+-- Hard daily caps on outside calls, counted atomically.
+CREATE TABLE IF NOT EXISTS usage_counts (
+  bucket  TEXT NOT NULL,
+  day     TEXT NOT NULL,
+  count   INTEGER NOT NULL,
+  PRIMARY KEY (bucket, day)
+);
+
+-- One MCP server the account's owner has approved. `tools` is the exact list
+-- they ticked; nothing else can be called. Sign-in tokens are encrypted
+-- (AES-GCM) and tied to this owner, name and URL. Never returned.
+CREATE TABLE IF NOT EXISTS connectors (
+  user_id        TEXT NOT NULL,
+  name           TEXT NOT NULL,
+  url            TEXT NOT NULL,
+  auth           TEXT NOT NULL, -- JSON: {type: oauth|key|none, ...}
+  tools          TEXT NOT NULL, -- JSON: McpTool[]
+  status         TEXT NOT NULL, -- active | needs_reconnect
+  iv             TEXT,
+  ciphertext     TEXT,
+  expires_at     INTEGER,       -- access token expiry, when known
+  refresh_until  INTEGER NOT NULL DEFAULT 0, -- lock: one renewal at a time
+  daily_limit    INTEGER NOT NULL,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL,
+  PRIMARY KEY (user_id, name)
+);
+
+-- A one-time browser page where the owner connects a server or pastes a key.
+-- Holds an encrypted, half-finished sign-in for a few minutes.
+CREATE TABLE IF NOT EXISTS connect_requests (
+  code_hash   TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL,
+  kind        TEXT NOT NULL, -- connector | key
+  config      TEXT NOT NULL,
+  status      TEXT NOT NULL, -- pending | done | declined
+  state_hash  TEXT,          -- set while the owner is at the provider
+  iv          TEXT,
+  ciphertext  TEXT,
+  tools       TEXT,          -- offered for approval after sign-in
+  created_at  INTEGER NOT NULL,
+  expires_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_connect_requests_state ON connect_requests(state_hash);
+CREATE INDEX IF NOT EXISTS idx_connect_requests_expires ON connect_requests(expires_at);
+
+-- The git copy of a drop, made on first clone. `version` is the newest drop
+-- version that is in the repo and `head` the commit it ended at.
+CREATE TABLE IF NOT EXISTS git_repos (
+  slug        TEXT PRIMARY KEY,
+  repo        TEXT NOT NULL,
+  version     INTEGER NOT NULL DEFAULT 0,
+  head        TEXT,
+  created_at  INTEGER NOT NULL
 );

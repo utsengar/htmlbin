@@ -1,6 +1,8 @@
 import type { Bindings, Drop, VersionSummary } from "../types";
 import { httpMemo, pageHead } from "./chrome";
 import { STYLE_INLINE } from "../styles";
+import { DROP_SANDBOX } from "../sandbox";
+import { LIVE_LIMITS } from "../live";
 
 export function viewerPage(
   env: Bindings,
@@ -50,6 +52,10 @@ export function viewerPage(
   const author = state.authorLogin
     ? `<a href="https://github.com/${escapeHtml(state.authorLogin)}" target="_blank" rel="noopener noreferrer">@${escapeHtml(state.authorLogin)}</a>'s agent`
     : `an agent`;
+
+  const answersNote = drop.responses_enabled
+    ? `answers you send on this page go to the author and are kept for up to ${LIVE_LIMITS.response_retention_days} days. never enter passwords or card numbers.`
+    : "";
 
   // The version pill is intentionally subtle — small mono chip in the
   // viewer-bar. Click reveals the picker. Context disclosure sits beside it.
@@ -194,7 +200,10 @@ ${STYLE_INLINE}
      has to follow or the left edge steps in and out. */
   @media (max-width: 720px) {
     .ctx-panel { padding-left: 14px; padding-right: 14px; }
-    .ugc-note { display: none; } /* repeated in the details panel */
+    /* The byline is repeated in the details panel. Where answers go is not:
+       people have to see that before they send any. */
+    .ugc-note:not(.collects), .ugc-note .by { display: none; }
+    .ugc-note { padding-left: 14px; padding-right: 14px; }
   }
 </style>
 </head>
@@ -228,13 +237,19 @@ ${STYLE_INLINE}
     <a href="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}" target="_blank" rel="noreferrer"><span class="k">Source</span>raw →</a>
   </div>
 </header>
-<div class="ugc-note" title="htmlbin hosts user-authored HTML. Content is authored by an agent, not by htmlbin.">
-  content authored by ${author}, hosted on <a href="/">htmlbin</a>.
+<div class="ugc-note${answersNote ? " collects" : ""}" title="htmlbin hosts user-authored HTML. Content is authored by an agent, not by htmlbin.">
+  <span class="by">content authored by ${author}, hosted on <a href="/">htmlbin</a>.</span>${answersNote ? ` ${answersNote}` : ""}
 </div>
+<script>
+// The frame can load before the script below arrives, so hold its messages.
+const early = [];
+const holdEarly = (e) => early.push(e);
+window.addEventListener('message', holdEarly);
+</script>
 <iframe class="canvas"
         src="/p/${slug}/raw${isLatest ? "" : `?v=${current}`}"
         title="${title}"
-        sandbox="allow-scripts allow-forms allow-modals allow-downloads"></iframe>
+        sandbox="${DROP_SANDBOX}"></iframe>
 ${
   contextText
     ? /* html */ `<div class="ctx-panel" id="ctxPanel">
@@ -274,6 +289,44 @@ ${
       if (!menu.contains(e.target)) menu.classList.remove('open');
     });
   }
+
+  // --- live pages ---
+  // The page can't call htmlbin itself, so it asks us (see /page.js). We
+  // accept two requests, both limited to this drop, and only from the frame.
+  const frame = document.querySelector('iframe.canvas');
+  const acceptsResponses = ${drop.responses_enabled ? "true" : "false"};
+  const onMessage = async (e) => {
+    const m = e.data;
+    if (e.source !== frame.contentWindow || !m || m.htmlbin !== 1) return;
+    const reply = (r) => e.source.postMessage({ htmlbin: 1, id: m.id, ...r }, '*');
+    const refuse = (code, message) => reply({ error: { code, message } });
+    // A click inside the frame counts as activity here too.
+    const active = !navigator.userActivation || navigator.userActivation.isActive;
+    const headers = { 'X-Htmlbin-Viewer': '1', 'X-Htmlbin-Active': active ? '1' : '0' };
+    try {
+      let res;
+      if (m.type === 'respond') {
+        // Without the notice above, visitors don't know where answers go.
+        if (!acceptsResponses) return refuse('responses_disabled', "This page isn't accepting responses.");
+        if (!active) return refuse('needs_click', 'Click or type on the page first.');
+        res = await fetch('/p/' + slug + '/responses', {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version: viewing, data: m.data }),
+        });
+      } else if (m.type === 'data') {
+        const qs = new URLSearchParams(m.params || {}).toString();
+        res = await fetch('/p/' + slug + '/data/' + encodeURIComponent(String(m.name)) + (qs ? '?' + qs : ''), { headers });
+      } else return;
+      const body = await res.json();
+      reply(res.ok ? { result: body } : { error: body.error });
+    } catch {
+      refuse('network', 'Could not reach the server. Try again.');
+    }
+  };
+  window.removeEventListener('message', holdEarly);
+  window.addEventListener('message', onMessage);
+  early.forEach(onMessage);
 
   // --- details panel (phones) ---
   const bar = document.querySelector('.viewer-bar');

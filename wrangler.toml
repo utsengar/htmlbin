@@ -17,6 +17,11 @@ routes = [
   { pattern = "www.htmlbin.dev", custom_domain = true }
 ]
 
+# Refreshes due feeds and clears expired responses (runSchedule in src/live.ts).
+# Only `wrangler deploy` applies this; PR previews never run it.
+[triggers]
+crons = ["*/5 * * * *"]
+
 [observability]
 enabled = true
 
@@ -60,6 +65,14 @@ migrations_dir = "./migrations"
 # https://blog.cloudflare.com/markdown-for-agents/
 [ai]
 binding = "AI"
+
+# Git storage behind `git clone https://htmlbin.dev/p/<slug>.git` (src/git.ts).
+# A page gets a repo the first time someone clones it. Without this block the
+# git routes answer 503 and everything else works.
+[[artifacts]]
+binding = "ARTIFACTS"
+namespace = "htmlbin"
+remote = false
 
 # Satori + resvg-wasm: dynamic PNG OG image rendering. The wasm import
 # from @resvg/resvg-wasm is a binary asset; CompiledWasm tells wrangler

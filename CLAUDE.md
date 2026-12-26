@@ -329,12 +329,28 @@ current head.
 `?v=N` query param on the viewer + raw routes pins to a specific
 version. Default = latest.
 
-**Deleting a drop: KV bodies first, D1 rows last.** The row is the only
-record that the bodies exist. If a body delete fails, the owner gets a 500
-and can send the same DELETE again. Deleting the rows first would answer
-faster, but a crash could then strand HTML that nobody can find or remove.
-Bodies go 6 at a time because that is the runtime's limit on open
-connections per request, and the KV binding has no bulk delete.
+**Deleting a drop: D1 rows first, KV bodies after the response.** Once the
+rows are gone no route can serve the drop. The same transaction writes a
+`delete:<slug>` note, removed only when every body is gone. If a cleanup is
+interrupted, the next publish, update or delete by anyone, a minute or more
+later, finishes it. Bodies go 6 at a time because that is the runtime's limit
+on open connections per request, and the KV binding has no bulk delete.
+
+**Storage trips are the cost, so batch them** (`src/writes.ts`,
+`getDropForView()` in `src/db.ts`). A view is one D1 batch, `/raw` is one D1
+read with the KV read beside it when the isolate knows the version, and a
+publish or update is three D1 trips plus one KV write. D1 decides existence,
+lock state and version on every request; nothing in memory or KV may.
+
+**An update holds a version number before it writes HTML** (one
+`version:<slug>:<n>` row in `rate_limits`), so simultaneous `PUT`s become
+separate versions. Only the transaction that commits the version releases the
+number. Never undo a write after an error: it may still land. A failed update
+therefore skips a number if the caller retries within 15 minutes, and its body
+can sit in KV unseen, because `/raw` serves a version only if its row exists.
+
+`rate_limits` holds more than rate limits: if you ever add a cleanup job,
+leave `delete:*` rows alone and `version:*` rows younger than 15 minutes.
 
 ## Mobile safety net (injected into every served drop)
 
@@ -368,6 +384,101 @@ If you ever change the CSS in `safety-net.ts`, also update:
 
 The e2e test asserts both `data-htmlbin-safety` and the injected
 `name="viewport"` are present on `/p/:slug/raw`.
+
+## Published pages are sandboxed everywhere
+
+`src/sandbox.ts` holds one policy, used by the viewer's `<iframe sandbox>` and
+by the CSP `sandbox` directive on `/p/:slug/raw`. Published pages therefore
+always get an opaque origin, in the viewer, in the landing showcase, and when
+the raw URL is opened directly. **Never add `allow-same-origin`.** As a result
+`localStorage` and cookies don't work inside a drop on either route.
+
+## Live pages (answers + outside data)
+
+A drop that loads `/page.js` can collect answers and read named data sources.
+`src/live.ts` has the routes and cron, `src/upstream.ts` makes every outside
+call, `src/page-script.ts` is the helper.
+
+**Request path:** page → `postMessage` → viewer → `/p/:slug/...`. The page has
+an opaque origin and can't call us itself, which is why CORS stays off. The
+viewer accepts messages only from its own iframe, and only two kinds. So live
+features work at `/p/:slug` and not on `/raw`.
+
+Rules to keep:
+
+- **A page never supplies a URL.** The owner fixes host, path and method; a
+  visitor only fills declared query params. `GET` only for now.
+- **Keys go in a header, never a URL**, because URLs reach logs and Sentry
+  traces. Each key is tied to one host. Error messages never include a URL,
+  header or reply body.
+- **`fields` is required with a key**, since anyone with the link sees the result.
+- **Daily caps use `spend()`**, one atomic statement. `rateLimit()` is
+  best-effort and only for per-visitor smoothing.
+- **Answers are untrusted.** The API says so in `notice`, and the skill repeats
+  it. Visitors can never read answers back.
+- **The viewer shows where answers go** and refuses to send if it was rendered
+  without that notice. It also needs a click, so a page can't send on load.
+- The human enters keys on a one-time `/connect` page, never in chat. See below.
+
+Feeds run from the `[triggers]` cron every 5 minutes, at most 40 per run.
+`wrangler versions upload` doesn't apply triggers, so **previews never run
+the schedule**; a feed is still fetched once when it is saved.
+
+**Migration order:** apply `migrations/0003-live-pages.sql` to production before
+merging. Code without the tables still publishes, reads and deletes drops, but
+live endpoints return 500.
+
+Local tests can't reach real APIs, so under the `dev-mock` sentinel the host
+`api.mock.test` is answered by `src/mock-upstream.ts`.
+
+Not built: a public report link, a separate domain for published pages, `POST`
+sources (so no AI chat), and CLI commands. The new error codes need mirroring
+in the CLI repo.
+
+## Connectors (MCP servers a page can read)
+
+`src/connectors.ts` has the API and the `/connect/:code` pages, `src/mcp.ts` the
+MCP and OAuth client. A source names a connector and one tool instead of a URL.
+
+**Documented exception to rule 4:** `/connect/:code` is a page a human uses. It
+exists for 15 minutes, only after their agent asked, and does one thing. There is
+no list of connections and no settings page. Listing and removing go through the
+API. Don't grow it into an account page.
+
+Rules to keep:
+
+- **The link isn't proof.** The browser must sign in with GitHub as the account
+  that asked. Without that, anyone could send you their link and collect your
+  sign-in. Every POST also checks the cookie and `Origin`.
+- **It is the owner's connection.** Visitors all see the same owner-chosen
+  `fields`. Letting visitors use their own sign-in would hand their data to a
+  page that can send it anywhere, so pages would have to be locked down first.
+- **Only ticked tools run**, checked on every call. A tool the server doesn't
+  mark read-only is feed-only, so a visitor can never set it off. The mark is the
+  server's own claim.
+- **The drop needs a passcode or `public: true`**, checked on save and on read.
+- Tokens are encrypted and bound to owner, name and URL. Refresh tokens often
+  work once, so one request renews while others wait (`refresh_until`).
+- Changing `TOKEN_PEPPER` makes every stored key and connection unreadable.
+
+Tests use the fake servers in `src/mock-mcp.ts`.
+
+## Git copies
+
+`src/git.ts` serves `/p/:slug.git` to the owner. The storage binding (`ARTIFACTS`)
+can't write files, so we build small packs and push them.
+
+- **`versions` + KV stay the source of truth.** The repo is a copy, made on first
+  clone and synced on each one, so publishing does no git work.
+- **Commits are reproducible** (fixed author, version's own date). Changing the
+  commit format changes every hash and breaks existing clones.
+- **Deleting a version or drop deletes the repo**, or its history would keep the
+  removed page. The next clone rebuilds it.
+- A push is checked after storage accepts it, then main is moved back if the page
+  is missing or too big. A push never overwrites a version it hasn't seen.
+- The storage address never reaches the client. User-facing copy says "git".
+
+Apply `migrations/0004-connectors-and-git.sql` before deploying.
 
 ## Passcode (soft share gate)
 
@@ -903,6 +1014,9 @@ URLs work without any DSN.
   `Sentry.withSentry(...)` from `@sentry/cloudflare`. `tracesSampleRate:
   0.1` (10% performance traces). `sendDefaultPii: false`. DSN read from
   `env.SENTRY_DSN` at request time.
+  Options live in `src/monitoring.ts`, which keeps headers, bodies, query
+  strings and one-time codes out of every event. The SDK sends them by
+  default even with `sendDefaultPii: false`, so check again after upgrading it.
 - **Browser:** `/sentry.js` is a Worker-served loader. When DSN is set,
   it injects Sentry's CDN script (`js.sentry-cdn.com/<publicKey>.min.js`)
   and runs `Sentry.init`. When unset, returns a no-op comment so the
@@ -962,9 +1076,21 @@ src/
   crypto.ts         ─ Web Crypto wrappers
   slug.ts           ─ 9-char base62 id generator
   db.ts             ─ D1 helpers + rate limiter
+  writes.ts         ─ statements the write path batches: limits, version claims, delete notes
   discoverability.ts─ robots.txt, llms.txt, sitemap, agent-card, openapi, api-catalog
+  live.ts           ─ answers, data sources, stored keys, cron
+  connectors.ts     ─ /api/connect*, /connect/:code pages, calls to approved tools
+  mcp.ts            ─ MCP client + OAuth sign-in
+  mock-mcp.ts       ─ fake MCP servers for dev-mock and e2e
+  live-shared.ts    ─ stored keys, caps and checks used by live.ts + connectors.ts
+  git.ts            ─ /p/:slug.git clone and push
+  upstream.ts       ─ the only code that calls third-party APIs
+  mock-upstream.ts  ─ fake API for dev-mock and e2e
+  page-script.ts    ─ /page.js helper for published pages
   edge-cache.ts     ─ per-drop cache tag + purge
   safety-net.ts     ─ mobile safety-net injector applied to /p/:slug/raw
+  monitoring.ts     ─ what error monitoring may see
+  sandbox.ts        ─ sandbox policy for published pages (viewer iframe + raw CSP)
   styles.ts         ─ THE stylesheet + STYLE_HREF (auto-bumping cache buster)
   types.ts          ─ shared types
   views/
@@ -974,6 +1100,7 @@ src/
     og-png.ts       ─ satori + resvg-wasm PNG renderer (landing + per-drop)
     landing.ts      ─ /
     verify.ts       ─ /verify — GitHub sign-in, then approve or decline
+    connect.ts      ─ /connect/:code — one-time page to connect a server or type a key
     viewer.ts       ─ /p/:slug viewer + passcode gate (soft share gate, not encryption)
 
 skills/
@@ -983,6 +1110,7 @@ patterns/           ─ human-browsable canonical pattern markdown — source of
   pr-explainer.md       ─ "explain this PR / summarize this diff"
   summary-roundup.md    ─ discussion summaries, weekly status, incident timelines
   plan-spec-explainer.md─ plan.md / spec.md publishing
+  review-page.md        ─ ask people for a decision, collect answers
   session-explainer.md  ─ agent session writeups — problem, approach, dead ends
   session-explainer.template.html ─ required skeleton for the above (prescriptive)
   # Mirrored byte-for-byte into src/patterns.ts (wrangler .md-import gotcha).
@@ -996,6 +1124,7 @@ wrangler.toml       ─ Cloudflare config (Worker name, D1, KV, AI, [[rules]] Co
 scripts/
   setup.mjs         ─ provisions D1 + KV, applies schema, sets pepper
   agent-e2e.sh      ─ full functional test
+  connect-e2e.sh    ─ connectors and git, with fake servers and a real git client
   stats.mjs         ─ text-based stats snapshot (npm run stats)
   dashboard/        ─ local-only operator web UI (npm run dashboard)
     server.mjs        ─ http server + wrangler subprocess proxy

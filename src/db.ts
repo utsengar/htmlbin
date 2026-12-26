@@ -120,23 +120,76 @@ export async function getDrop(
   return row ?? null;
 }
 
-// Same as getDrop, but also joins users.github_login so the viewer can
-// attribute the human behind the agent. LEFT JOIN: legacy pre-OAuth
-// accounts have NULL github_login and still resolve.
-export async function getDropWithAuthor(
+// Everything the viewer needs, in one round trip: the drop, its author, the
+// version list, and the context of the version on screen. `version` is the
+// requested ?v=N; anything out of range falls back to the latest, the same
+// rule the route applies. LEFT JOIN: legacy pre-OAuth accounts have no login.
+//
+// For a locked drop the caller hasn't unlocked, no version rows are read: the
+// passcode gate doesn't show them.
+export async function getDropForView(
   db: D1Database,
-  slug: string
-): Promise<(Drop & { author_login: string | null }) | null> {
-  const row = await db
+  slug: string,
+  version: number | null,
+  unlocked: boolean
+): Promise<{
+  drop: Drop & { author_login: string | null };
+  versions: VersionSummary[];
+} | null> {
+  const [dropResult, versionsResult] = await db.batch<any>([
+    db
+      .prepare(
+        `SELECT d.*, u.github_login AS author_login
+           FROM drops d
+           LEFT JOIN users u ON u.id = d.user_id
+          WHERE d.slug = ?`
+      )
+      .bind(slug),
+    db
+      .prepare(
+        `SELECT v.version, v.size_bytes, v.created_at,
+                (v.context IS NOT NULL AND v.context <> '') AS has_context,
+                CASE WHEN v.version = CASE WHEN ?2 BETWEEN 1 AND d.latest_version
+                                           THEN ?2 ELSE d.latest_version END
+                     THEN v.context END AS context
+           FROM versions v
+           JOIN drops d ON d.slug = v.slug
+          WHERE v.slug = ?1 AND (d.password_hash IS NULL OR ?3 = 1)
+          ORDER BY v.version DESC`
+      )
+      .bind(slug, version, unlocked ? 1 : 0),
+  ]);
+  const drop = dropResult?.results?.[0];
+  if (!drop) return null;
+  return {
+    drop,
+    versions: (versionsResult?.results ?? []).map((v) => ({
+      ...v,
+      has_context: !!v.has_context,
+    })),
+  };
+}
+
+// The drop plus whether the version /raw is about to serve still exists. Same
+// ?v=N rule as getDropForView. The rows decide, not the stored body: a body
+// can outlive a failed update or a deleted version for a while.
+export async function getDropForRaw(
+  db: D1Database,
+  slug: string,
+  version: number | null
+): Promise<(Drop & { version_exists: number }) | null> {
+  return db
     .prepare(
-      `SELECT d.*, u.github_login AS author_login
-         FROM drops d
-         LEFT JOIN users u ON u.id = d.user_id
-        WHERE d.slug = ?`
+      `SELECT d.*, EXISTS (
+                SELECT 1 FROM versions v
+                 WHERE v.slug = d.slug
+                   AND v.version = CASE WHEN ?2 BETWEEN 1 AND d.latest_version
+                                        THEN ?2 ELSE d.latest_version END
+              ) AS version_exists
+         FROM drops d WHERE d.slug = ?1`
     )
-    .bind(slug)
-    .first<Drop & { author_login: string | null }>();
-  return row ?? null;
+    .bind(slug, version)
+    .first();
 }
 
 export type DropSort = "created_at" | "updated_at" | "view_count";

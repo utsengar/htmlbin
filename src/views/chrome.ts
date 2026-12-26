@@ -7,7 +7,9 @@
 // is rendered on multiple pages and the pill should work everywhere.
 const CLI_INSTALL_CMD = "npm i -g @htmlbin/cli";
 
-export function pageHead(args: { verb: string; path: string }): string {
+// `scripts: false` leaves out the copy button, which needs one.
+export function pageHead(args: { verb: string; path: string; scripts?: boolean }): string {
+  const scripts = args.scripts !== false;
   const verb = escapeHtml(args.verb);
   const path = escapeHtml(args.path);
   // When we're not on root, prepend a small ← arrow so home is unambiguously
@@ -16,7 +18,6 @@ export function pageHead(args: { verb: string; path: string }): string {
   const backArrow = isHome
     ? ""
     : /* html */ `<a href="/" class="home-arrow" title="back to htmlbin home">←</a>`;
-  const copySvg = /* html */ `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square" aria-hidden="true"><rect x="8" y="8" width="11" height="11"/><path d="M5 14V5h9"/></svg>`;
   return /* html */ `
 <header class="page-head">
   <div class="row">
@@ -26,7 +27,14 @@ export function pageHead(args: { verb: string; path: string }): string {
       <span class="verb">${verb}</span>
       <span class="path">${path}</span>
     </div>
-    <div class="head-meta">
+    ${scripts ? headMeta() : ""}
+  </div>
+</header>${scripts ? COPY_SCRIPT : ""}`;
+}
+
+const COPY_SVG = /* html */ `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square" aria-hidden="true"><rect x="8" y="8" width="11" height="11"/><path d="M5 14V5h9"/></svg>`;
+
+const headMeta = () => /* html */ `<div class="head-meta">
       <button
         class="cli-pill js-cli-pill"
         type="button"
@@ -36,14 +44,14 @@ export function pageHead(args: { verb: string; path: string }): string {
       >
         <span class="dollar" aria-hidden="true">$</span>
         <span>npm i -g <span class="pkg">@htmlbin/cli</span></span>
-        <span class="copy-icon" aria-hidden="true">${copySvg}</span>
+        <span class="copy-icon" aria-hidden="true">${COPY_SVG}</span>
       </button>
       <span class="sep" aria-hidden="true">·</span>
       <a href="/api/onboard">/api/onboard</a>
       <a class="cli-link-mobile" href="https://github.com/utsengar/htmlbin-cli" target="_blank" rel="noopener noreferrer" title="@htmlbin/cli on GitHub"><span class="pkg">@htmlbin/cli</span></a>
-    </div>
-  </div>
-</header>
+    </div>`;
+
+const COPY_SCRIPT = /* html */ `
 <script>
 (function(){
   var pill = document.querySelector('.js-cli-pill');
@@ -57,7 +65,6 @@ export function pageHead(args: { verb: string; path: string }): string {
   });
 })();
 </script>`;
-}
 
 export function pageFoot(host: string): string {
   return /* html */ `
