@@ -823,6 +823,21 @@ Mandatory loop for every change:
 5. Hand the preview URL to the user, wait for explicit approval.
 6. Merge the PR → production deploys automatically.
 
+**UI changes need screenshots in the PR description.** Any PR that changes
+how a page looks includes them when it is opened, without being asked:
+
+- Before and after, side by side, cropped to the part that changed.
+- Every width the change affects (400px for phones, 1200px for desktop),
+  plus any state it adds, such as an open menu or a long title.
+- Retake them when a later push changes the look.
+
+The GitHub API can't upload images to a PR, so host them from the branch:
+commit the PNGs to `pr-screenshots/`, delete that folder in the next commit,
+push both together, and link each image by the first commit's SHA:
+`https://raw.githubusercontent.com/utsengar/htmlbin/<sha>/pr-screenshots/<name>.png`.
+The links keep working and the merged tree stays clean. The repo is public,
+so use local mock drops, never someone's private or passcode-gated page.
+
 Changes that touch only root `*.md`, `docs/`, `patterns/`, `skills/` or
 `scripts/` skip the workflow: none of those paths are in the Worker bundle,
 so there is no preview URL to wait for. Review the diff and merge.
