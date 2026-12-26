@@ -6,7 +6,7 @@
 // hostile.
 
 import type { Bindings } from "./types";
-import { mockUpstream, MOCK_HOST } from "./mock-upstream";
+import { mockUpstream, MOCK_SUFFIX } from "./mock-upstream";
 
 const TIMEOUT_MS = 8_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -22,6 +22,9 @@ export type SourceConfig = {
   auth?: SourceAuth;
   fields?: string[];
   params?: Record<string, ParamRule>;
+  // Set when the source is a connector's tool instead of a plain URL.
+  mcp?: { connector: string; tool: string; arguments: Record<string, unknown> };
+  public?: boolean;
 };
 
 // Messages are shown to visitors and stored as `last_error`, so they must
@@ -56,16 +59,51 @@ export function checkUpstreamUrl(raw: string, env: Bindings): string | null {
   return null;
 }
 
+export type SafeResponse = { ok: boolean; status: number; headers: Headers; text: string };
+
+// Every outside request goes through here: the address is re-checked each
+// time, redirects are refused, and time and size are capped. `untilEvent` stops
+// reading a server-sent event stream as soon as it returns true.
+export async function safeFetch(
+  env: Bindings,
+  url: string,
+  init: { method?: string; headers?: HeadersInit; body?: string } = {},
+  opts: { timeoutMs?: number; untilEvent?: (textSoFar: string) => boolean } = {}
+): Promise<SafeResponse> {
+  if (checkUpstreamUrl(url, env)) throw new UpstreamError("This source's address is not allowed.");
+  const request = new Request(url, {
+    ...init,
+    // A redirect could carry the key to another host, so it is an error.
+    redirect: "manual",
+    signal: AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS),
+  });
+  try {
+    const res =
+      env.GITHUB_CLIENT_ID === "dev-mock" && new URL(url).hostname.endsWith(MOCK_SUFFIX)
+        ? await mockUpstream(request)
+        : await fetch(request);
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel();
+      throw new UpstreamError("The source tried to redirect.");
+    }
+    return {
+      ok: res.ok,
+      status: res.status,
+      headers: res.headers,
+      text: await readCapped(res, opts.untilEvent),
+    };
+  } catch (e) {
+    if (e instanceof UpstreamError) throw e;
+    throw new UpstreamError("The source could not be reached in time.");
+  }
+}
+
 export async function callUpstream(
   env: Bindings,
   source: { url: string; config: SourceConfig },
   params: Record<string, string>,
   secret: string | null
 ): Promise<unknown> {
-  // Re-check on every call: rules may have tightened since it was saved.
-  const problem = checkUpstreamUrl(source.url, env);
-  if (problem) throw new UpstreamError("This source's address is not allowed.");
-
   const url = new URL(source.url);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
 
@@ -79,27 +117,9 @@ export async function callUpstream(
     headers.set(auth.header ?? "Authorization", (auth.prefix ?? "") + secret);
   }
 
-  const request = new Request(url, {
-    headers,
-    // A redirect could carry the key to another host, so it is an error.
-    redirect: "manual",
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
-
-  let text: string;
-  try {
-    const res =
-      env.GITHUB_CLIENT_ID === "dev-mock" && url.hostname === MOCK_HOST
-        ? mockUpstream(request)
-        : await fetch(request);
-    if (res.status >= 300 && res.status < 400)
-      throw new UpstreamError("The source tried to redirect.");
-    if (!res.ok) throw new UpstreamError(`The source returned status ${res.status}.`);
-    text = await readCapped(res);
-  } catch (e) {
-    if (e instanceof UpstreamError) throw e;
-    throw new UpstreamError("The source could not be reached in time.");
-  }
+  const res = await safeFetch(env, url.href, { headers });
+  if (!res.ok) throw new UpstreamError(`The source returned status ${res.status}.`);
+  const text = res.text;
 
   // Some APIs echo the request back. Refuse rather than publish the key.
   if (secret && text.includes(secret))
@@ -111,13 +131,21 @@ export async function callUpstream(
   } catch {
     throw new UpstreamError("The source did not return JSON.");
   }
+  return publicResult(data, fields);
+}
+
+// What visitors get: only the listed fields, and never too much of them.
+export function publicResult(data: unknown, fields: string[] | undefined): unknown {
   const result = fields ? pickFields(data, fields) : data;
   if (new TextEncoder().encode(JSON.stringify(result ?? null)).length > MAX_RESULT_BYTES)
     throw new UpstreamError("The source returned too much data. List fewer `fields`.");
   return result ?? null;
 }
 
-async function readCapped(res: Response): Promise<string> {
+async function readCapped(
+  res: Response,
+  untilEvent?: (textSoFar: string) => boolean
+): Promise<string> {
   if (!res.body) return "";
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -132,6 +160,10 @@ async function readCapped(res: Response): Promise<string> {
       throw new UpstreamError("The source returned too much data.");
     }
     out += decoder.decode(value, { stream: true });
+    if (untilEvent?.(out)) {
+      await reader.cancel();
+      return out;
+    }
   }
 }
 

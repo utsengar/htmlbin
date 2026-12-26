@@ -40,6 +40,9 @@ export default defineConfig({
 				id: "915440d1cdfb4876bb3b8c721a694873",
 			}),
 			AI: bindings.ai({}),
+			// Git storage behind /p/<slug>.git (src/git.ts). Without it the git
+			// routes answer 503 and everything else works.
+			ARTIFACTS: bindings.artifacts({ namespace: "htmlbin" }),
 		},
 	},
 });

@@ -62,8 +62,8 @@ test runner:
 npm run test:e2e
 ```
 
-72+ checks across discovery, auth, drop CRUD, versioning, password
-lifecycle, ownership, validation, abuse-report, and cleanup. All should
+350+ checks across discovery, auth, drop CRUD, versioning, password
+lifecycle, ownership, validation, live pages, connectors, git, and cleanup. Needs `git` 2.32+. All should
 pass.
 
 ## Local operator dashboard
@@ -167,6 +167,9 @@ The landing page also sets a `Link:` HTTP header advertising all of the above.
 | `PUT` / `DELETE` | `/api/drops/:slug/sources/:name` | Add, replace or remove a source |
 | `GET`    | `/api/secrets` | Stored key names and hosts, never values |
 | `PUT` / `DELETE` | `/api/secrets/:name` | Store or remove a key, `{value, host, daily_limit?}` |
+| `POST`   | `/api/connect` | One-time link where the owner connects an MCP server or types a key. `GET /api/connect/:code` for its status |
+| `GET`    | `/api/connectors` | Connected servers and their approved tools. `DELETE /:name` disconnects |
+| `POST`   | `/api/connectors/:name/test` | Call one approved tool, `{tool, arguments?}` |
 | `GET`    | `/api/tokens` | List your active tokens (across machines) |
 | `DELETE` | `/api/tokens/:id` | Revoke a token by short id |
 
@@ -191,6 +194,21 @@ A page that loads `<script src="/page.js"></script>` can do two more things:
 Usage is in [the skill](./skills/htmlbin/SKILL.md). The code is in
 `src/live.ts` and `src/upstream.ts`. Existing databases need
 `npm run db:migrate:remote` before this version is deployed.
+
+**Connectors.** A source can call one tool on a remote MCP server instead of a
+URL. The owner opens a one-time link, signs in to the server and ticks the tools
+pages may use. Neither the agent nor the page sees the sign-in. Code:
+`src/connectors.ts` and `src/mcp.ts`.
+
+## Git
+
+Every drop is a git repository at `https://htmlbin.dev/p/<slug>.git`, with one
+commit per version. Only its owner can clone or push. The username can be
+anything and the password is the htmlbin token. Pushing `index.html` to `main`
+publishes the next version, and the history can be pushed to any other git host.
+
+This needs the `ARTIFACTS` binding in `cloudflare.config.ts` and a deploy token that
+may use it. Without the binding, git addresses answer 503. Code: `src/git.ts`.
 
 ## Versioning
 
